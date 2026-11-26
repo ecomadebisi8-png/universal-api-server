@@ -122,6 +122,36 @@ export async function ensureAuthTables(db: D1Database) {
   await db.prepare(`CREATE INDEX IF NOT EXISTS idx_api_keys_hash ON api_keys(key_hash)`).run()
   await db.prepare(`CREATE INDEX IF NOT EXISTS idx_api_keys_user ON api_keys(user_id)`).run()
   await db.prepare(`CREATE INDEX IF NOT EXISTS idx_api_logs_created ON api_logs(created_at)`).run()
+
+  // v3.3 event bus: append-only log streaming to SSE/sync clients
+  await db.prepare(`
+    CREATE TABLE IF NOT EXISTS events (
+      seq        INTEGER PRIMARY KEY AUTOINCREMENT,
+      id         TEXT NOT NULL DEFAULT (lower(hex(randomblob(8)))),
+      type       TEXT NOT NULL,
+      user_id    TEXT,
+      actor      TEXT NOT NULL DEFAULT 'user',
+      payload    TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )
+  `).run()
+  await db.prepare(`CREATE INDEX IF NOT EXISTS idx_events_user_seq ON events(user_id, seq)`).run()
+}
+
+/** Standalone bootstrap for the events table (SSE self-heals on open). */
+export async function ensureEventsTable(db: D1Database) {
+  await db.prepare(`
+    CREATE TABLE IF NOT EXISTS events (
+      seq        INTEGER PRIMARY KEY AUTOINCREMENT,
+      id         TEXT NOT NULL DEFAULT (lower(hex(randomblob(8)))),
+      type       TEXT NOT NULL,
+      user_id    TEXT,
+      actor      TEXT NOT NULL DEFAULT 'user',
+      payload    TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )
+  `).run()
+  await db.prepare(`CREATE INDEX IF NOT EXISTS idx_events_user_seq ON events(user_id, seq)`).run()
 }
 
 let bootstrapPromise: Promise<void> | null = null
@@ -291,10 +321,16 @@ export async function pruneOldData(db: D1Database, logRetentionDays = 30) {
     `DELETE FROM otp_codes WHERE created_at < datetime('now', '-1 day')`
   ).run()
 
+  // Events are transient (14d retention) - old rows are already-synced state
+  const eventResult = await db.prepare(
+    `DELETE FROM events WHERE created_at < datetime('now', '-14 days')`
+  ).run()
+
   return {
     api_logs_deleted: logResult.meta?.changes ?? 0,
     rate_limits_deleted: rateResult.meta?.changes ?? 0,
     otp_codes_deleted: otpResult.meta?.changes ?? 0,
+    events_deleted: eventResult.meta?.changes ?? 0,
   }
 }
 

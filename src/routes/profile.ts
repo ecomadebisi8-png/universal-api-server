@@ -20,6 +20,7 @@ import {
   AVATAR_MAX_BYTES,
 } from '../lib/b2'
 import { getUserProfile, setUserAvatar } from '../lib/db'
+import { publishEvent } from '../lib/events'
 import { jwtAuth } from '../middleware/auth'
 
 const app = new Hono<{ Bindings: Bindings; Variables: Variables }>()
@@ -128,6 +129,7 @@ app.post('/avatar/upload', async (c) => {
   }
 
   await setUserAvatar(c.env.DB, user.sub, result.publicUrl)
+  await publishEvent(c.env.DB, user.sub, 'profile.avatar_updated', { avatar_url: result.publicUrl })
   const displayUrl = await displayUrlFor(c.env, result.publicUrl)
   return c.json({ status: 'ok', avatar_url: result.publicUrl, avatar_display_url: displayUrl, key: result.key })
 })
@@ -148,6 +150,7 @@ app.post('/avatar', async (c) => {
   }
 
   await setUserAvatar(c.env.DB, user.sub, url)
+  await publishEvent(c.env.DB, user.sub, 'profile.avatar_updated', { avatar_url: url })
   return c.json({ status: 'ok', avatar_url: url })
 })
 
@@ -156,6 +159,7 @@ app.delete('/avatar', async (c) => {
   const user = c.get('user')
   if (!user) return c.json({ error: 'Invalid or expired token' }, 401)
   await setUserAvatar(c.env.DB, user.sub, null)
+  await publishEvent(c.env.DB, user.sub, 'profile.avatar_removed', {})
   return c.json({ status: 'ok', avatar_url: null })
 })
 

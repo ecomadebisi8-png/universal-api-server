@@ -5,6 +5,49 @@ to its own GitHub repository named by version (`universal-api-server-v3`, `…-v
 
 ---
 
+## [3.3.0] — 2026-11-26
+
+Milestone "real-time core" — **push once, appears everywhere**: append-only event bus in D1, live SSE stream, JSON poll, offline sync, plus login-500 hotfixes.
+
+### Real-time (new module `src/routes/events.ts` + `src/lib/events.ts`)
+- **Event bus** — append-only D1 `events` table (`seq` AUTOINCREMENT as the client cursor). `publishEvent` never throws (logs a warning) so it is safe to call after any mutation. Events are pruned at 14 days by the daily cron.
+- **`GET /api/v1/events`** — Server-Sent Events stream: 2s D1 poll (the correctness mechanism) + in-isolate wake for instant delivery, heartbeat every 15s, `Last-Event-ID` / `?since=` resume. Cursor starts at `MAX(seq)` — only newer events.
+- **`GET /api/v1/events/history?since=&limit=`** — JSON poll fallback for clients that cannot hold a stream.
+- **`GET /api/v1/sync/changes?since=N`** — offline-first delta pull for mobile.
+- **Event publishers** on all main mutations: `user.registered`, `user.login`, `user.password_changed`, `api_key.created`, `api_key.revoked`, `item.created`, `item.deleted`, `profile.avatar_updated`, `profile.avatar_removed`.
+- **Visibility rule:** `user_id = NULL` → global event (every subscriber); otherwise only that user and API keys owned by that user.
+- **API-key ownership** — the key record now carries `user_id` (`c.set('apiKey', …)`), so key-authenticated streams see their owner's events.
+- **Kill switch** — `REALTIME_ENABLED` wrangler var: `"false"` returns 503 on all realtime endpoints; verified locally (see `tests/v3.3-results.txt`).
+
+### Hotfixes
+- **Login-500 fix** — rate limiter is now memory-first: D1 confirm only past 25/window (global cap still 100/min). Normal traffic does ~0–2 D1 writes/request instead of 2–5.
+- **Sampled logging** — `api_logs`: 100% of 4xx/5xx and security paths, 20% of 2xx. Same audit signal, a fraction of the writes.
+
+### Tests
+- `tests/test-v3.3.mjs` — **60/60 passing against production**: health/register/login/me/change-password/keys/items/profile regression, events (history contains `api_key.created` + `item.created`, cursor advances, `since=cursor` → `[]`), SSE receives `item.created` within 4s (Bearer **and** API key), no-auth/invalid-key → 401, kill switch 503s. Results in `tests/v3.3-results.txt`.
+
+### Notes
+- Isolates share no memory: the in-isolate subscriber map is a latency optimization only — the D1 poll remains the source of truth.
+- No schema migration needed for existing databases beyond the new `events` table (created automatically).
+
+---
+
+## [3.2.0] — 2026-11-20
+
+Milestone "identity" — per-user profile pictures on Backblaze B2 (private bucket) + test-UI polish.
+
+### Profile pictures
+- `src/lib/b2.ts` presigns B2 URLs (aws4fetch): 5 MB max, jpg/png/webp/gif/avif.
+- Routes at `/api/v1/profile`: `/me`, `/avatar/upload-url`, `/avatar` (attach), `DELETE /avatar`, `/avatar/display-url` (short-lived signed read URLs, 5 min, auto-refresh in the UI).
+- Flow: browser → server for a signed URL → browser → B2 direct PUT → browser → server attach. Raw stored object URLs 403 by design (bucket is private).
+- Requires worker secrets `B2_KEY_ID`, `B2_APP_KEY`, `B2_BUCKET`, `B2_ENDPOINT`, `B2_REGION`; endpoints return 503 "Storage not configured" until set.
+- One-call upload (`POST /avatar/upload`) later added so bytes ride through the Worker — B2's bucket CORS only grants GET, so the presigned browser PUT path was unreliable from the Pages UI.
+
+### Test UI
+- 8 pages now (index, status, auth, api-keys, sandbox, database, admin, profile); all list displays render as record cards; favicon on every page; token bar shows the avatar (initials fallback).
+
+---
+
 ## [3.1.0] — 2026-11-20
 
 Milestone "hardening + admin" — security fixes, big performance win, owner-only admin panel, rich health endpoint.

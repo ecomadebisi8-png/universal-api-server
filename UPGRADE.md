@@ -10,29 +10,49 @@ Legend: 🟢 quick win · 🟡 medium · 🔴 project · 💰 costs money (needs
 
 ---
 
-## v3.2 — Auth & emails (next)
+## v3.2 — Identity — ✅ SHIPPED (2026-11-20)
 
-⭐ 1. **Real OTP delivery** — wire `send-otp` to an email provider so codes
-  actually reach users (currently only echoed in dev mode).
-  Options: MailChannels ( Workers-native, generous free tier) · Resend · Brevo.
-  🟡 + 💰 for the domain part; MailChannels itself is free.
+Per-user B2 avatar storage, profile module, record-card UI. See CHANGELOG [3.2.0].
 
-⭐ 2. **Password reset flow** — `POST /auth/forgot` (send OTP/reset link) +
-  `POST /auth/reset` (OTP + new password). Natural extension of OTP work. 🟡
+## v3.3 — Real-time core — ✅ SHIPPED (2026-11-26)
 
-3. **Email verification** — mark `email_verified` on users; block OTP login for
-  unverified addresses after a grace period. 🟡
+Event bus (D1 `events` table) + SSE stream + JSON poll + offline sync + kill
+switch (`REALTIME_ENABLED`). 60/60 live tests in `tests/`. See CHANGELOG [3.3.0].
 
-4. **Login throttling per account** — count failed logins per user (not just
-  per IP); exponential backoff / CAPTCHA after 10. 🟡
+## v3.4 — AI Gateway — ⭐ NEXT
 
-5. **Session management UI data** — `GET /auth/sessions` lists live refresh
-  tokens (device, created, last used); `DELETE /auth/sessions/:id` revokes one. 🟢
+Per `AI-MODELS.md` (all free-tier, no card):
 
-6. **HttpOnly cookie option** — offer cookie-based auth (CSRF-token protected)
-  for browser apps that shouldn't hold tokens in JS-reachable storage. 🟡
+1. ⭐ **Cloudflare Workers AI binding** — `[ai] binding = "AI"` in wrangler.toml,
+   catalog models (Llama, Mistral, Gemma, GLM, gpt-oss, bge embeddings…), 10k
+   neurons/day free.
+2. ⭐ **`POST /api/v1/ai/chat`** — messages in, streamed tokens out; + `GET
+   /api/v1/ai/models`, `POST /api/v1/ai/embed`.
+3. ⭐ **OpenAI-compatible `POST /v1/chat/completions`** — any OpenAI SDK works
+   against us out of the box.
+4. ⭐ **"My own model" path** — LoRA adapters from Hugging Face:
+   `wrangler ai finetune create` + upload `adapter_config.json` /
+   `adapter_model.safetensors` (<300 MB, rank ≤ 8/32) onto a supported base.
+   Free during beta. (Full custom weights = early access, not self-serve yet.)
+5. **API-key-only access with per-key daily quotas** — `ai_usage` D1 table
+   (key_id, day, neurons, requests), 429 + `Retry-After` when exceeded;
+   owner keys exempt. Usage rows feed admin analytics later.
+6. **Bus integration** — emit `ai.request` / `ai.quota_exceeded` on the v3.3
+   event bus.
 
-## v3.3 — API surface & DX
+## v3.5 — Multi-app + email/webhooks
+
+7. ⭐ **Multi-app namespacing** — app_id-scoped keys/items/events so one server
+  fronts many apps. 🟡 (builds on per-user scoping from v3.4 backlog)
+8. ⭐ **Webhook outbox** — register webhooks (user.created, ai.request…),
+   deliver with retries + HMAC signing. Cloudflare Queues where free-tier
+   allows, cron-driven fallback. 🔴
+9. **Real OTP delivery via Brevo** — wire `send-otp` to Brevo (free tier, no
+   card needed) so codes actually reach users. 🟡
+10. **Password reset flow** — `/auth/forgot` + `/auth/reset` on top of OTP
+   delivery. 🟢
+
+## v3.6 — API surface & DX (old v3.3 list)
 
 7. ⭐ **OpenAPI 3.1 spec + Swagger UI** — document every endpoint, generate from
   route definitions, serve `/docs` on the worker. 🟡 huge DX win.
@@ -57,7 +77,7 @@ Legend: 🟢 quick win · 🟡 medium · 🔴 project · 💰 costs money (needs
 
 14. **Bulk operations** — `POST /db/items/batch` (≤100 creates in one call). 🟢
 
-## v3.4 — Data & multi-tenancy
+## v3.6 backlog — Data & multi-tenancy (from old v3.4)
 
 15. ⭐ **Per-user items** — tag items with `user_id`, scope reads/writes to the
   owner; `GET /db/items?mine=true` for admins to see all. 🟡
@@ -75,7 +95,7 @@ Legend: 🟢 quick win · 🟡 medium · 🔴 project · 💰 costs money (needs
 
 20. **Data export** — `GET /admin/export?type=users|items|logs` → CSV/JSON in D1. 🟢
 
-## v3.5 — Admin superpowers
+## v3.6 backlog — Admin superpowers (from old v3.5)
 
 21. ⭐ **Admin dashboard HTML** — dedicated `admin.html` on GitHub Pages (or a
   `ADMIN_UI=on` route on the worker) rendering stats/logs/users live. 🟡
@@ -143,7 +163,8 @@ Legend: 🟢 quick win · 🟡 medium · 🔴 project · 💰 costs money (needs
 |---------|------------|---------------|
 | v3 (baseline) | `universal-api-server-v3` | full source at 3.0.0 + newer |
 | v3.1 | `universal-api-server-v3.1` | this release, tagged snapshot |
-| v3.2 | `universal-api-server-v3.2` | next release snapshot |
+| v3.2 | `universal-api-server-v3.2` | identity milestone snapshot |
+| v3.3 | `universal-api-server-v3.3` | real-time core snapshot |
 | … | … | … |
 
 Rule: the local project folder is always the newest code; when a version ships,

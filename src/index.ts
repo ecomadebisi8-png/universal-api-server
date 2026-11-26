@@ -26,6 +26,7 @@ import projectAlpha from './routes/project-alpha'
 import projectBeta from './routes/project-beta'
 import database from './routes/database'
 import profile from './routes/profile'
+import events from './routes/events'
 
 const app = new Hono<{ Bindings: Bindings; Variables: Variables }>()
 
@@ -88,6 +89,7 @@ app.route('/api/v1/project-alpha', projectAlpha)
 app.route('/api/v1/project-beta', projectBeta)
 app.route('/api/v1/db', database)
 app.route('/api/v1/profile', profile)
+app.route('/api/v1', events)
 
 // Scheduled housekeeping: prune old api_logs (30d) and stale rate-limit rows.
 // Configured via [triggers] in wrangler.toml.

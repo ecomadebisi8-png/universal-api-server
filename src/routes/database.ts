@@ -5,6 +5,7 @@
 import { Hono } from 'hono'
 import type { Bindings, Variables } from '../types'
 import { ensureAuthTablesOnce } from '../lib/db'
+import { publishEvent } from '../lib/events'
 import { parseJson } from '../lib/request'
 import { authOrApiKey } from '../middleware/auth'
 
@@ -33,6 +34,7 @@ database.post('/items', async (c) => {
     return c.json({ error: 'name must be 200 characters or fewer' }, 400)
   }
   const result = await c.env.DB.prepare(`INSERT INTO items (name) VALUES (?)`).bind(name).run()
+  await publishEvent(c.env.DB, null, 'item.created', { id: result.meta?.last_row_id, name }, 'system')
   return c.json({
     id: result.meta?.last_row_id,
     name,
@@ -55,6 +57,8 @@ database.delete('/items/:id', async (c) => {
   if (!result.meta?.changes) {
     return c.json({ error: 'Item not found', id }, 404)
   }
+  const actorId = c.get('user')?.sub ?? c.get('apiKey')?.user_id ?? null
+  await publishEvent(c.env.DB, actorId, 'item.deleted', { id })
   return c.json({ deleted: true, id })
 })
 

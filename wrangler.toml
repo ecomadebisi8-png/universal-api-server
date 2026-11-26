@@ -10,6 +10,8 @@ API_VERSION = "v1"
 ADMIN_EMAILS = "ecomadebisi8@gmail.com,adebisitemiloluwa8@gmail.com"
 # Pretty timestamps in health responses
 DISPLAY_TIMEZONE = "Africa/Lagos"
+# v3.3 real-time module (SSE /events, /sync/changes); set "false" to disable
+REALTIME_ENABLED = "true"
 # JWT_SECRET is a worker secret: set via `wrangler secret put JWT_SECRET`
 # (never committed to wrangler.toml)
 

@@ -7,6 +7,7 @@ import type { Bindings, Variables } from '../types'
 import { jwtAuth } from '../middleware/auth'
 import { generateApiKeyPlain, hashApiKey } from '../lib/random'
 import { createApiKeyRow, ensureAuthTables, listApiKeyRows, logRequest, revokeApiKeyRow } from '../lib/db'
+import { publishEvent } from '../lib/events'
 import { parseJson } from '../lib/request'
 
 const apiKeys = new Hono<{ Bindings: Bindings; Variables: Variables }>()
@@ -67,7 +68,8 @@ apiKeys.post('/', async (c) => {
     const perms = permissions ?? ['read']
     const expiresAt = expires_in_days ? new Date(Date.now() + expires_in_days * 24 * 60 * 60 * 1000).toISOString() : null
 
-  await createApiKeyRow(c.env.DB, user.sub, name ?? 'unnamed-key', keyHash, perms, expiresAt)
+  const keyRowId = await createApiKeyRow(c.env.DB, user.sub, name ?? 'unnamed-key', keyHash, perms, expiresAt)
+  await publishEvent(c.env.DB, user.sub, 'api_key.created', { key_id: String(keyRowId ?? ''), name: name ?? 'unnamed-key', permissions: perms })
 
   await logRequest(c.env.DB, '/api/v1/auth/api-keys', 'POST', c.req.header('CF-Connecting-IP') ?? 'unknown', 201, user.sub)
 
@@ -89,6 +91,7 @@ apiKeys.delete('/:id', async (c) => {
   }
   const id = c.req.param('id')
   const changes = await revokeApiKeyRow(c.env.DB, id, user.sub)
+  if (changes > 0) await publishEvent(c.env.DB, user.sub, 'api_key.revoked', { key_id: id })
   await logRequest(c.env.DB, '/api/v1/auth/api-keys/:id', 'DELETE', c.req.header('CF-Connecting-IP') ?? 'unknown', changes > 0 ? 200 : 404, user.sub)
 
   if (!changes) {

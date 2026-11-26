@@ -23,6 +23,8 @@ export type Bindings = {
   ADMIN_EMAILS?: string
   /** Timezone for pretty timestamps (health endpoint etc.) */
   DISPLAY_TIMEZONE?: string
+  /** v3.3 kill switch for the real-time module ('false' disables /events + /sync) */
+  REALTIME_ENABLED?: string
   /** Backblaze B2 (S3-compatible) credentials — all are worker secrets */
   B2_KEY_ID?: string
   B2_APP_KEY?: string
@@ -39,5 +41,6 @@ export type Variables = {
     id: string
     name: string
     permissions: string[]
+    user_id?: string | null
   }
 }

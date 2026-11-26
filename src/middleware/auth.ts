@@ -72,7 +72,7 @@ export async function authOrApiKey(c: any, next: any) {
       return c.json({ error: 'Forbidden: API key lacks permission', method: c.req.method, permissions }, 403)
     }
 
-    c.set('apiKey', { id: row.id, name: row.name, permissions })
+    c.set('apiKey', { id: row.id, name: row.name, permissions, user_id: row.user_id })
     await updateApiKeyLastUsed(c.env.DB, row.id)
     await next()
     return

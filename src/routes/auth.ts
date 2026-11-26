@@ -30,6 +30,7 @@ import {
   updateUserPassword,
   verifyOTP,
 } from '../lib/db'
+import { publishEvent } from '../lib/events'
 
 const auth = new Hono<{ Bindings: Bindings; Variables: Variables }>()
 
@@ -80,6 +81,7 @@ auth.post('/register', async (c) => {
   const refreshHash = await hashApiKey(refreshToken)
   const refreshExpires = new Date(Date.now() + JWT_REFRESH_TTL_MS).toISOString()
   await storeRefreshToken(c.env.DB, userId, refreshHash, refreshExpires)
+  await publishEvent(c.env.DB, userId, 'user.registered', { email_domain: body.email.split('@')[1] ?? '' })
 
   await logRequest(c.env.DB, '/api/v1/auth/register', 'POST', c.req.header('CF-Connecting-IP') ?? 'unknown', 201, userId)
 
@@ -116,6 +118,7 @@ auth.post('/login', async (c) => {
   const refreshHash = await hashApiKey(refreshToken)
   const refreshExpires = new Date(Date.now() + JWT_REFRESH_TTL_MS).toISOString()
   await storeRefreshToken(c.env.DB, user.id, refreshHash, refreshExpires)
+  await publishEvent(c.env.DB, user.id, 'user.login', {})
 
   await logRequest(c.env.DB, '/api/v1/auth/login', 'POST', c.req.header('CF-Connecting-IP') ?? 'unknown', 200, user.id)
 
@@ -230,6 +233,7 @@ auth.post('/change-password', async (c) => {
   const newHash = await hashPassword(body.new_password)
   await updateUserPassword(c.env.DB, user.id, newHash)
   await deleteAllUserRefreshTokens(c.env.DB, user.id)
+  await publishEvent(c.env.DB, user.id, 'user.password_changed', {})
 
   await logRequest(c.env.DB, '/api/v1/auth/change-password', 'POST', c.req.header('CF-Connecting-IP') ?? 'unknown', 200, user.id)
   return c.json({ status: 'password_changed', note: 'All sessions were signed out - log in again' })
