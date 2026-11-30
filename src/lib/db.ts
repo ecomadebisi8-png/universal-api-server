@@ -99,6 +99,35 @@ export async function ensureAuthTables(db: D1Database) {
     // column already exists on a v3.4 database
   }
 
+  // v3.5 migrations: multi-app namespacing — app-scoped keys, items, events.
+  // apps are owned by a user; NULL app_id means "personal / not app-scoped".
+  await db.prepare(`
+    CREATE TABLE IF NOT EXISTS apps (
+      id            TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+      owner_user_id TEXT NOT NULL,
+      name          TEXT NOT NULL,
+      slug          TEXT NOT NULL,
+      description   TEXT NOT NULL DEFAULT '',
+      created_at    TEXT NOT NULL DEFAULT (datetime('now'))
+    )
+  `).run()
+  await db.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS idx_apps_owner_slug ON apps(owner_user_id, slug)`).run()
+  try {
+    await db.prepare(`ALTER TABLE api_keys ADD COLUMN app_id TEXT`).run()
+  } catch {
+    // column already exists on a v3.5 database
+  }
+  try {
+    await db.prepare(`ALTER TABLE items ADD COLUMN app_id TEXT`).run()
+  } catch {
+    // column already exists on a v3.5 database
+  }
+  try {
+    await db.prepare(`ALTER TABLE events ADD COLUMN app_id TEXT`).run()
+  } catch {
+    // column already exists on a v3.5 database
+  }
+
   // v3.1 migrations: OTP codes move from plaintext to salted hashes + attempt counter
   try {
     await db.prepare(`ALTER TABLE otp_codes ADD COLUMN code_hash TEXT NOT NULL DEFAULT ''`).run()
@@ -198,6 +227,8 @@ export type ApiKeyRow = {
   expires_at: string | null
   /** v3.4: 'owner' (default key) or 'standard' (user-created) */
   key_class?: string | null
+  /** v3.5: app scope (NULL = personal key) */
+  app_id?: string | null
 }
 
 /* -- Users -- */
@@ -291,18 +322,21 @@ export async function createApiKeyRow(
   name: string,
   keyHash: string,
   permissions: string[],
-  expiresAt?: string | null
+  expiresAt?: string | null,
+  appId?: string | null
 ) {
   const res = await db.prepare(
-    `INSERT INTO api_keys (user_id, name, key_hash, permissions, expires_at) VALUES (?, ?, ?, ?, ?)`
-  ).bind(userId, name, keyHash, JSON.stringify(permissions), expiresAt ?? null).run()
+    `INSERT INTO api_keys (user_id, name, key_hash, permissions, expires_at, app_id) VALUES (?, ?, ?, ?, ?, ?)`
+  ).bind(userId, name, keyHash, JSON.stringify(permissions), expiresAt ?? null, appId ?? null).run()
   return res.meta?.last_row_id
 }
 
 export async function listApiKeyRows(db: D1Database, userId: string) {
   const { results } = await db.prepare(
-    `SELECT id, name, permissions, last_used, created_at, expires_at, key_class
-     FROM api_keys WHERE user_id = ? ORDER BY created_at DESC`
+    `SELECT k.id, k.name, k.permissions, k.last_used, k.created_at, k.expires_at, k.key_class,
+            k.app_id, a.name AS app_name, a.slug AS app_slug
+     FROM api_keys k LEFT JOIN apps a ON a.id = k.app_id
+     WHERE k.user_id = ? ORDER BY k.created_at DESC`
   ).bind(userId).all()
   return results ?? []
 }
@@ -342,7 +376,7 @@ export async function deleteApiKeyRow(db: D1Database, keyId: string, userId: str
 }
 
 export async function getApiKeyByHash(db: D1Database, keyHash: string): Promise<ApiKeyRow | null> {
-  return await db.prepare(`SELECT id, user_id, name, key_hash, permissions, expires_at, key_class FROM api_keys WHERE key_hash = ?`).bind(keyHash).first<ApiKeyRow>()
+  return await db.prepare(`SELECT id, user_id, name, key_hash, permissions, expires_at, key_class, app_id FROM api_keys WHERE key_hash = ?`).bind(keyHash).first<ApiKeyRow>()
 }
 
 export async function updateApiKeyLastUsed(db: D1Database, keyId: string) {
@@ -352,6 +386,97 @@ export async function updateApiKeyLastUsed(db: D1Database, keyId: string) {
 export async function revokeApiKeyRow(db: D1Database, keyId: string, userId: string) {
   const res = await db.prepare(`DELETE FROM api_keys WHERE id = ? AND user_id = ?`).bind(keyId, userId).run()
   return res.meta?.changes ?? 0
+}
+
+/* -- Apps (v3.5 multi-app namespacing) -- */
+
+export type AppRow = {
+  id: string
+  owner_user_id: string
+  name: string
+  slug: string
+  description: string
+  created_at: string
+}
+
+/** URL-safe slug from an app name: "SmartClip Vault" → "smartclip-vault". */
+export function slugifyAppName(name: string): string {
+  const s = String(name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60)
+  return s || 'app'
+}
+
+/**
+ * Create an app for this user. Slug collisions (same owner) get a numeric
+ * suffix (-2, -3, …) so the unique index never blocks a legitimate create.
+ */
+export async function createAppRow(db: D1Database, userId: string, name: string, description = ''): Promise<AppRow> {
+  const base = slugifyAppName(name)
+  let slug = base
+  for (let i = 2; i < 50; i++) {
+    const taken = await db.prepare(`SELECT id FROM apps WHERE owner_user_id = ? AND slug = ?`).bind(userId, slug).first()
+    if (!taken) break
+    slug = `${base}-${i}`
+  }
+  const row = await db.prepare(
+    `INSERT INTO apps (owner_user_id, name, slug, description) VALUES (?, ?, ?, ?) RETURNING id, owner_user_id, name, slug, description, created_at`
+  ).bind(userId, name, slug, description).first<AppRow>()
+  return row as AppRow
+}
+
+export async function listAppRows(db: D1Database, userId: string): Promise<AppRow[]> {
+  const { results } = await db.prepare(
+    `SELECT id, owner_user_id, name, slug, description, created_at FROM apps WHERE owner_user_id = ? ORDER BY created_at DESC`
+  ).bind(userId).all<AppRow>()
+  return results ?? []
+}
+
+/** App detail + counters (keys/items), ownership-scoped. */
+export async function getAppDetail(db: D1Database, appId: string, userId: string) {
+  const app = await db.prepare(
+    `SELECT id, owner_user_id, name, slug, description, created_at FROM apps WHERE id = ? AND owner_user_id = ?`
+  ).bind(appId, userId).first<AppRow>()
+  if (!app) return null
+  const keys = await db.prepare(
+    `SELECT COUNT(*) AS n FROM api_keys WHERE app_id = ? AND user_id = ?`
+  ).bind(appId, userId).first<{ n: number }>()
+  const items = await db.prepare(
+    `SELECT COUNT(*) AS n FROM items WHERE app_id = ?`
+  ).bind(appId).first<{ n: number }>()
+  return { ...app, key_count: keys?.n ?? 0, item_count: items?.n ?? 0 }
+}
+
+/** Ownership-scoped existence check (used by every app route). */
+export async function getAppRow(db: D1Database, appId: string, userId: string): Promise<AppRow | null> {
+  return await db.prepare(
+    `SELECT id, owner_user_id, name, slug, description, created_at FROM apps WHERE id = ? AND owner_user_id = ?`
+  ).bind(appId, userId).first<AppRow>()
+}
+
+/**
+ * Delete an app. Its keys survive (un-scoped to personal) — deleting an app
+ * must never break a live key silently. Event history is kept (audit trail).
+ */
+export async function deleteAppRow(db: D1Database, appId: string, userId: string): Promise<boolean> {
+  const app = await getAppRow(db, appId, userId)
+  if (!app) return false
+  await db.prepare(`UPDATE api_keys SET app_id = NULL WHERE app_id = ? AND user_id = ?`).bind(appId, userId).run()
+  await db.prepare(`DELETE FROM apps WHERE id = ? AND owner_user_id = ?`).bind(appId, userId).run()
+  return true
+}
+
+/* -- Items (v3.5: optional app scope) -- */
+
+export async function createItemRow(db: D1Database, name: string, appId: string | null = null) {
+  const result = await db.prepare(`INSERT INTO items (name, app_id) VALUES (?, ?)`).bind(name, appId).run()
+  return result.meta?.last_row_id
+}
+
+export async function listItemRows(db: D1Database, appId?: string | null) {
+  const q = appId
+    ? `SELECT * FROM items WHERE app_id = ? ORDER BY id DESC`
+    : `SELECT * FROM items ORDER BY id DESC`
+  const { results } = appId ? await db.prepare(q).bind(appId).all() : await db.prepare(q).all()
+  return results ?? []
 }
 
 /* -- Housekeeping (scheduled cleanup) -- */

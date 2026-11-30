@@ -78,6 +78,7 @@ export async function authOrApiKey(c: any, next: any) {
     permissions,
     user_id: row.user_id,
     key_class: row.key_class === 'owner' ? 'owner' : 'standard',
+    app_id: row.app_id ?? null,
   })
     await updateApiKeyLastUsed(c.env.DB, row.id)
     await next()

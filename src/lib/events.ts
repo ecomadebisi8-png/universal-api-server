@@ -21,6 +21,8 @@ export type EventRow = {
   actor: string
   payload: string
   created_at: string
+  /** v3.5: app scope (NULL = personal/global event) */
+  app_id?: string | null
 }
 
 export const EVENT_TYPES = [
@@ -33,6 +35,8 @@ export const EVENT_TYPES = [
   'item.deleted',
   'profile.avatar_updated',
   'profile.avatar_removed',
+  'app.created',
+  'app.deleted',
 ] as const
 
 export async function publishEvent(
@@ -40,15 +44,16 @@ export async function publishEvent(
   userId: string | null,
   type: string,
   payload: Record<string, unknown> = {},
-  actor: 'user' | 'api_key' | 'system' = 'user'
+  actor: 'user' | 'api_key' | 'system' = 'user',
+  appId: string | null = null
 ): Promise<number | null> {
   try {
     const row = await db
       .prepare(
-        `INSERT INTO events (type, user_id, actor, payload)
-         VALUES (?, ?, ?, ?) RETURNING seq, id, created_at`
+        `INSERT INTO events (type, user_id, actor, payload, app_id)
+         VALUES (?, ?, ?, ?, ?) RETURNING seq, id, created_at`
       )
-      .bind(type, userId, actor, JSON.stringify(payload))
+      .bind(type, userId, actor, JSON.stringify(payload), appId)
       .first<{ seq: number; id: string; created_at: string }>()
     if (!row) return null
     notifyLocal({
@@ -59,6 +64,7 @@ export async function publishEvent(
       actor,
       payload: JSON.stringify(payload),
       created_at: row.created_at,
+      app_id: appId,
     })
     return row.seq
   } catch (e) {

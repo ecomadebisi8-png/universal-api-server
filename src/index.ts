@@ -30,6 +30,7 @@ import events from './routes/events'
 import ai from './routes/ai'
 import openaiCompat from './routes/openai-compat'
 import apiKeysDefault from './routes/api-keys-default'
+import apps from './routes/apps'
 
 const app = new Hono<{ Bindings: Bindings; Variables: Variables }>()
 
@@ -98,6 +99,8 @@ app.route('/api/v1/profile', profile)
 app.route('/api/v1/ai', ai)
 app.route('/v1', openaiCompat)
 app.route('/api/v1/auth/api-keys', apiKeysDefault)
+// v3.5: multi-app namespacing (JWT-only, no catch-all auth)
+app.route('/api/v1/apps', apps)
 app.route('/api/v1', events)
 
 // Scheduled housekeeping: prune old api_logs (30d) and stale rate-limit rows.

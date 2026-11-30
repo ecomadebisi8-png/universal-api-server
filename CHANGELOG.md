@@ -5,6 +5,35 @@ to its own GitHub repository named by version (`universal-api-server-v3`, `…-v
 
 ---
 
+## [3.5.0] — 2026-11-30
+
+Milestone "the universal server" — multi-app namespacing: one account fronts many apps, with app-scoped API keys, app-scoped items, and app-tagged events. Test UI gains an Apps console and the API Keys page gets a dedicated default-key card.
+
+### Apps (new module `src/routes/apps.ts`, `src/lib/db.ts` helpers)
+- **`apps` table** — apps are owned by a user; slug derived from the name (unique per owner, collisions get `-2`, `-3` …), so `SmartClip Vault` → `smartclip-vault`.
+- **`GET /api/v1/apps`** — list my apps. **`POST /api/v1/apps`** — create (`name` 1–100 chars, optional `description` ≤500).
+- **`GET /api/v1/apps/:id`** — detail with key/item counters (ownership-scoped).
+- **`DELETE /api/v1/apps/:id`** — delete; the app's keys are un-scoped to personal and keep working (a delete never breaks a live key silently), event history is kept.
+- **`POST /api/v1/apps/:id/keys`** — mint an app-scoped key (standard class, same validation as user keys). Plaintext shown once.
+- All app routes are JWT-only and emit `app.created` / `app.deleted` / `api_key.created` on the v3.3 event bus with the `app_id` tag.
+
+### App scoping (additive to existing modules)
+- **API keys** — `api_keys.app_id` column; `POST /api/v1/auth/api-keys` accepts an optional `app_id` (ownership-checked, 404 on a foreign app); key listing returns `app_id` + `app_name` (LEFT JOIN).
+- **Items** — `items.app_id` column; `POST /api/v1/db/items` accepts `{ name, app_id? }`; `GET /api/v1/db/items?app_id=` filters. **An app-scoped API key can only read and create items inside its app** — the middleware forces the scope (403 on a cross-app write attempt), it is not just a filter.
+- **Events** — `publishEvent` gains an optional `appId` parameter (backwards compatible); `events.app_id` column; new event types `app.created`, `app.deleted`.
+- **Auth middleware** — the `apiKey` context carries `app_id`, so scope enforcement works for key-authenticated requests.
+
+### Test UI
+- **New `apps.html` console** — create apps, browse them as cards, mint app-scoped keys, create/list app items, delete apps (with the keys-survive warning).
+- **`api-keys.html` upgraded** — a dedicated **default-key card** at the top: reveal/copy the owner-class key captured at login, rotate it, or jump to the AI playground; key cards now show class (OWNER/standard) and app scope; key creation has an app-scope dropdown fed from your apps; revoke refreshes the list.
+- **Shared engine** — the login/register/verify-otp response's `default_api_key` is now captured into `Store` (auto-activated as the X-API-Key on first visit), nav gains the Apps page, version labels say v3.5.
+
+### Notes
+- Frozen modules were touched additively only: new columns, new routes, new parameters — no verified route was rewritten.
+- `npx tsc --noEmit` clean; version constant → 3.5.0 (package.json in sync).
+
+---
+
 ## [3.4.0] — 2026-11-30
 
 Milestone "the server gets a brain" — Cloudflare Workers AI gateway with per-key quotas, owner-class default API keys (minted at signup, reloaded at every login), and an OpenAI-compatible endpoint. **21/21 live tests passing.**

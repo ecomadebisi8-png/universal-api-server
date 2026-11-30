@@ -46,5 +46,7 @@ export type Variables = {
     user_id?: string | null
     /** v3.4: 'owner' (default key, biggest AI budget) or 'standard' */
     key_class?: 'owner' | 'standard'
+    /** v3.5: app scope (NULL = personal key) */
+    app_id?: string | null
   }
 }

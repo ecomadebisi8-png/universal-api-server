@@ -6,7 +6,7 @@ import { Hono } from 'hono'
 import type { Bindings, Variables } from '../types'
 import { jwtAuth } from '../middleware/auth'
 import { generateApiKeyPlain, hashApiKey } from '../lib/random'
-import { createApiKeyRow, ensureAuthTables, listApiKeyRows, logRequest, revokeApiKeyRow } from '../lib/db'
+import { createApiKeyRow, ensureAuthTables, getAppRow, listApiKeyRows, logRequest, revokeApiKeyRow } from '../lib/db'
 import { publishEvent } from '../lib/events'
 import { parseJson } from '../lib/request'
 
@@ -42,11 +42,12 @@ apiKeys.post('/', async (c) => {
   await ensureAuthTables(c.env.DB)
 
   const body = await parseJson<{
-    name?: string
-    permissions?: string[]
-    expires_in_days?: number
-  }>(c)
-  const { name, permissions, expires_in_days } = body ?? {}
+      name?: string
+      permissions?: string[]
+      expires_in_days?: number
+      app_id?: string
+    }>(c)
+    const { name, permissions, expires_in_days, app_id } = body ?? {}
 
     if (name !== undefined && (typeof name !== 'string' || name.length > 100)) {
       return c.json({ error: 'name must be a string of 100 characters or fewer' }, 400)
@@ -63,24 +64,36 @@ apiKeys.post('/', async (c) => {
       return c.json({ error: 'expires_in_days must be an integer between 1 and 365' }, 400)
     }
 
+    // v3.5: an optional app_id scopes the key to one of my apps (ownership-checked)
+    if (app_id !== undefined && app_id !== null) {
+      if (typeof app_id !== 'string') {
+        return c.json({ error: 'app_id must be a string' }, 400)
+      }
+      const app = await getAppRow(c.env.DB, app_id, user.sub)
+      if (!app) {
+        return c.json({ error: 'App not found (must be an app you own)' }, 404)
+      }
+    }
+
     const plainKey = generateApiKeyPlain()
     const keyHash = await hashApiKey(plainKey)
     const perms = permissions ?? ['read']
     const expiresAt = expires_in_days ? new Date(Date.now() + expires_in_days * 24 * 60 * 60 * 1000).toISOString() : null
 
-  const keyRowId = await createApiKeyRow(c.env.DB, user.sub, name ?? 'unnamed-key', keyHash, perms, expiresAt)
-  await publishEvent(c.env.DB, user.sub, 'api_key.created', { key_id: String(keyRowId ?? ''), name: name ?? 'unnamed-key', permissions: perms })
+    const keyRowId = await createApiKeyRow(c.env.DB, user.sub, name ?? 'unnamed-key', keyHash, perms, expiresAt, app_id ?? null)
+    await publishEvent(c.env.DB, user.sub, 'api_key.created', { key_id: String(keyRowId ?? ''), name: name ?? 'unnamed-key', permissions: perms, app_id: app_id ?? null }, 'user', app_id ?? null)
 
-  await logRequest(c.env.DB, '/api/v1/auth/api-keys', 'POST', c.req.header('CF-Connecting-IP') ?? 'unknown', 201, user.sub)
+    await logRequest(c.env.DB, '/api/v1/auth/api-keys', 'POST', c.req.header('CF-Connecting-IP') ?? 'unknown', 201, user.sub)
 
-  return c.json({
-    status: 'created',
-    name: name ?? 'unnamed-key',
-    key: plainKey,
-    permissions: perms,
-    expires_at: expiresAt,
-    warning: 'Save this key now. It cannot be recovered again.',
-  }, 201)
+    return c.json({
+      status: 'created',
+      name: name ?? 'unnamed-key',
+      key: plainKey,
+      permissions: perms,
+      app_id: app_id ?? null,
+      expires_at: expiresAt,
+      warning: 'Save this key now. It cannot be recovered again.',
+    }, 201)
 })
 
 /* -- Revoke a key (only the owner can revoke) -- */
