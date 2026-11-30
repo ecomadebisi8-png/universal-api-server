@@ -37,7 +37,19 @@ writes), app-tagged events, delete-app un-scopes its keys instead of breaking
 them. Test UI: new Apps console + upgraded API Keys page with the default-key
 card. **50/50 live tests passing.** See CHANGELOG [3.5.0].
 
-## v3.6 — Webhooks, email & DX polish — ⭐ NEXT
+## v3.6 — "The AI remembers" — ✅ SHIPPED (2026-11-30)
+
+Temiloluwa's chosen feature: persistent conversation history + distilled user
+memory. Every chat is saved in D1 and syncs across devices; durable facts about
+each user (explicit or auto-distilled every 4 turns) are injected into every
+chat's context, so the AI never forgets anything about the user. Chat grew an
+optional `conversation_id` (stateless default untouched); streaming chats
+persist too. New AI-page UI: chats sidebar + chat thread + memory manager.
+**49/49 live tests passing.** See CHANGELOG [3.6.0].
+
+## v3.7 — Webhooks, email & DX polish — ⭐ NEXT
+
+(The originally-planned v3.6 list — ships next.)
 
 1. ⭐ **Webhook outbox** — register webhooks (user.created, ai.request…),
   deliver with retries + HMAC signing. Cloudflare Queues where free-tier
@@ -160,6 +172,7 @@ card. **50/50 live tests passing.** See CHANGELOG [3.5.0].
 | v3.3 | `universal-api-server-v3.3` | real-time core snapshot |
 | v3.4 | `universal-api-server-v3.4` | AI gateway snapshot (private) |
 | v3.5 | `universal-api-server-v3.5` | multi-app namespacing snapshot (private) |
+| v3.6 | `universal-api-server-v3.6` | AI memory snapshot (private) |
 | … | … | … |
 
 Rule: the local project folder is always the newest code; when a version ships,

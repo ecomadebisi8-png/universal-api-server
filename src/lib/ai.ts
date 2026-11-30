@@ -127,11 +127,20 @@ export function extractUsage(result: unknown): { prompt_tokens: number; completi
   return { prompt_tokens: prompt, completion_tokens: completion, total_tokens: prompt + completion }
 }
 
-/** Best-effort text extraction for non-streaming chat responses. */
+/** Best-effort text extraction for non-streaming chat responses.
+ *  Handles all shapes seen on the Workers AI catalog: {response},
+ *  {result:{response}} and OpenAI-style {choices:[{message:{content}}]}
+ *  (some catalog models, e.g. granite, reply in the OpenAI shape). */
 export function extractText(result: unknown): string {
-  const r = result as { response?: unknown; result?: { response?: unknown } }
+  const r = result as {
+    response?: unknown
+    result?: { response?: unknown }
+    choices?: Array<{ message?: { content?: unknown } }>
+  }
   if (typeof r?.response === 'string') return r.response
   if (typeof r?.result?.response === 'string') return r.result.response
+  const choice = r?.choices?.[0]?.message?.content
+  if (typeof choice === 'string') return choice
   return ''
 }
 

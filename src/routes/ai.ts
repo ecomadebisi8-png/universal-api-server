@@ -29,6 +29,8 @@ import {
   type ChatMessage,
 } from '../lib/ai'
 import { checkQuota, ensureAiUsageTable, getDailyUsage, recordUsage } from '../lib/ai-quota'
+import { buildChatContext, extractMemories, MEMORY_EXTRACT_EVERY } from '../lib/ai-memory'
+import { getConversationRow, insertMessageRow, listMessageRows } from '../lib/db'
 import { publishEvent } from '../lib/events'
 
 const app = new Hono<{ Bindings: Bindings; Variables: Variables }>()
@@ -59,18 +61,21 @@ function aiMissing(c: any) {
 app.get('/', (c) =>
   c.json({
     module: 'ai',
-    version: 'v3.4',
+    version: 'v3.6',
     status: 'ok',
     finetune: DEFAULT_FINETUNE,
     default_chat_model: DEFAULT_CHAT_MODEL,
     default_embed_model: DEFAULT_EMBED_MODEL,
     endpoints: [
-      'POST /api/v1/ai/chat   { messages, model?, max_tokens?, temperature?, stream?, finetune? }',
+      'POST /api/v1/ai/chat   { messages, model?, max_tokens?, temperature?, stream?, finetune?, conversation_id? }',
       'POST /api/v1/ai/embed  { texts: string[], model? }',
       'GET  /api/v1/ai/models',
       'GET  /api/v1/ai/quota',
       'POST /v1/chat/completions  (OpenAI-compatible)',
+      'GET  /api/v1/ai/conversations   (v3.6 persistent chats)',
+      'GET  /api/v1/ai/memory         (v3.6 facts about you)',
     ],
+    memory: 'conversation history + distilled user memory persist in D1 and sync across devices',
     quota: 'per-key daily token budget; 429 + Retry-After when exceeded',
   })
 )
@@ -126,6 +131,7 @@ app.post('/chat', async (c) => {
     temperature?: number
     stream?: boolean
     finetune?: string
+    conversation_id?: string
   }>(c)
 
   const messages = (Array.isArray(body?.messages) ? body.messages : []).filter(
@@ -135,8 +141,32 @@ app.post('/chat', async (c) => {
     return c.json({ error: 'messages (role/content) required' }, 400)
   }
 
+  // v3.6: optional persistent conversation. Identity is required to persist
+  // (history is per-user); without conversation_id the call stays stateless,
+  // exactly like v3.4/v3.5.
+  const memoryEnabled = c.env.AI_MEMORY_ENABLED !== 'false'
+  let conversationId: string | null = null
+  if (body?.conversation_id) {
+    if (!memoryEnabled) return c.json({ error: 'AI memory disabled', enabled: false }, 503)
+    if (!who.userId) return c.json({ error: 'Persisting a conversation requires a signed-in user' }, 401)
+    const conv = await getConversationRow(c.env.DB, body.conversation_id, who.userId)
+    if (!conv) return c.json({ error: 'Conversation not found (must be one you own)' }, 404)
+    conversationId = conv.id
+  }
+
+  // The last user message is the turn we persist when a chat is ongoing.
+  const lastUserMessage = [...messages].reverse().find((m) => m.role === 'user')
+
+  // Context: everything the server remembers (user facts) + prior turns.
+  const { memoryPrompt, history } = await buildChatContext(c.env.DB, who.userId ?? '', conversationId)
+  const contextMessages: ChatMessage[] = [
+    ...(memoryPrompt ? [{ role: 'system' as const, content: memoryPrompt }] : []),
+    ...history,
+    ...messages,
+  ]
+
   const opts = {
-    messages,
+    messages: contextMessages,
     model: body?.model,
     max_tokens: body?.max_tokens,
     temperature: body?.temperature,
@@ -149,13 +179,61 @@ app.post('/chat', async (c) => {
       // Stream path: usage is metered best-effort AFTER the stream is consumed.
       // Cloudflare embeds usage in the final SSE frame; we meter a floor
       // estimate up front so quota can't be trivially bypassed by streaming.
-      const estIn = messages.reduce((n, m) => n + Math.ceil(m.content.length / 4), 0)
+      const estIn = contextMessages.reduce((n, m) => n + Math.ceil(m.content.length / 4), 0)
       await recordUsage(c.env.DB, who.keyId, who.userId, {
         prompt_tokens: estIn,
         completion_tokens: Math.min((opts.max_tokens ?? 512), verdict.remaining),
       })
-      await publishEvent(c.env.DB, who.userId, 'ai.request', { model: opts.model ?? DEFAULT_CHAT_MODEL, stream: true })
-      return new Response(stream as ReadableStream, {
+      await publishEvent(c.env.DB, who.userId, 'ai.request', { model: opts.model ?? DEFAULT_CHAT_MODEL, stream: true, conversation_id: conversationId })
+
+      let out = stream as ReadableStream
+      if (conversationId && who.userId) {
+        // Wrap the stream: pass bytes through untouched while decoding the
+        // SSE frames to accumulate the reply for persistence.
+        const { memoryPrompt: _mp, history: _h, ...persistArgv } = { memoryPrompt, history }
+        void _mp; void _h; void persistArgv
+        const convId = conversationId
+        const userId = who.userId
+        const env = c.env
+        let accumulator = ''
+        const decoder = new TextDecoder()
+        const decode = (chunk: Uint8Array) => decoder.decode(chunk, { stream: true })
+        const transform = new TransformStream<Uint8Array, Uint8Array>({
+          transform(chunk, controller) {
+            controller.enqueue(chunk)
+            try {
+              accumulator += decode(chunk)
+            } catch {
+              // decoding is best-effort; persistence is best-effort
+            }
+          },
+          async flush() {
+            const reply = accumulator.trim()
+            accumulator = ''
+            try {
+              if (lastUserMessage) await insertMessageRow(env.DB, convId, userId, 'user', lastUserMessage.content)
+              if (reply) {
+                await insertMessageRow(env.DB, convId, userId, 'assistant', reply, opts.model ?? null)
+                await publishEvent(env.DB, userId, 'ai.message.created', { conversation_id: convId, role: 'assistant' })
+              }
+              // Every Nth turn, distill durable facts about the user.
+              const turns = await listMessageRows(env.DB, convId, userId, 1000)
+              const userTurns = turns.filter((m) => m.role === 'user').length
+              if (userTurns > 0 && userTurns % MEMORY_EXTRACT_EVERY === 0) {
+                const recent = turns.slice(-8).map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }))
+                const added = await extractMemories(env, userId, convId, recent)
+                if (added > 0) {
+                  await publishEvent(env.DB, userId, 'ai.memory.added', { conversation_id: convId, auto: true, count: added })
+                }
+              }
+            } catch {
+              // persistence failure must never surface to a streamed reply
+            }
+          },
+        })
+        out = (stream as ReadableStream).pipeThrough(transform)
+      }
+      return new Response(out, {
         headers: {
           'Content-Type': 'text/event-stream',
           'Cache-Control': 'no-store',
@@ -167,15 +245,34 @@ app.post('/chat', async (c) => {
     const result = await runChat(c.env.AI, { ...opts, stream: false })
     const usage = extractUsage(result)
     await recordUsage(c.env.DB, who.keyId, who.userId, usage)
+    const reply = extractText(result)
     await publishEvent(c.env.DB, who.userId, 'ai.request', {
-      model: opts.model ?? DEFAULT_CHAT_MODEL, stream: false, usage,
+      model: opts.model ?? DEFAULT_CHAT_MODEL, stream: false, usage, conversation_id: conversationId,
     })
+
+    if (conversationId && who.userId) {
+      if (lastUserMessage) await insertMessageRow(c.env.DB, conversationId, who.userId, 'user', lastUserMessage.content)
+      if (reply) await insertMessageRow(c.env.DB, conversationId, who.userId, 'assistant', reply, opts.model ?? DEFAULT_CHAT_MODEL, usage)
+      await publishEvent(c.env.DB, who.userId, 'ai.message.created', { conversation_id: conversationId, role: 'assistant' })
+      // Every Nth turn, distill durable facts about the user (background).
+      const turns = await listMessageRows(c.env.DB, conversationId, who.userId, 1000)
+      const userTurns = turns.filter((m) => m.role === 'user').length
+      if (userTurns > 0 && userTurns % MEMORY_EXTRACT_EVERY === 0) {
+        const recent = turns.slice(-8).map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }))
+        const added = await extractMemories(c.env, who.userId, conversationId, recent)
+        if (added > 0) {
+          await publishEvent(c.env.DB, who.userId, 'ai.memory.added', { conversation_id: conversationId, auto: true, count: added })
+        }
+      }
+    }
+
     return c.json({
       status: 'ok',
       model: opts.model ?? DEFAULT_CHAT_MODEL,
       finetune: DEFAULT_FINETUNE,
-      response: extractText(result),
+      response: reply,
       usage,
+      conversation_id: conversationId,
     })
   } catch (e) {
     return c.json(

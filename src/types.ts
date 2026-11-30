@@ -35,6 +35,8 @@ export type Bindings = {
   B2_REGION?: string
   /** v3.4 Workers AI binding */
   AI?: Ai
+  /** v3.6 kill switch for persistent conversations + user memory ('false' disables) */
+  AI_MEMORY_ENABLED?: string
 }
 
 export type Variables = {

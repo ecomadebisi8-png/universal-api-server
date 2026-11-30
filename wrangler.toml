@@ -12,6 +12,9 @@ ADMIN_EMAILS = "ecomadebisi8@gmail.com,adebisitemiloluwa8@gmail.com"
 DISPLAY_TIMEZONE = "Africa/Lagos"
 # v3.3 real-time module (SSE /events, /sync/changes); set "false" to disable
 REALTIME_ENABLED = "true"
+# v3.6 AI memory module (persistent conversations + distilled user facts);
+# set "false" to disable (chat stays stateless)
+AI_MEMORY_ENABLED = "true"
 # JWT_SECRET is a worker secret: set via `wrangler secret put JWT_SECRET`
 # (never committed to wrangler.toml)
 

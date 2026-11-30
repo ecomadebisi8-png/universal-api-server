@@ -5,6 +5,37 @@ to its own GitHub repository named by version (`universal-api-server-v3`, `…-v
 
 ---
 
+## [3.6.0] — 2026-11-30
+
+Milestone "the AI remembers" — persistent conversation history + distilled user memory. Every chat is saved in D1, syncs across devices, and the server carries durable facts about each user into every chat's context. Temiloluwa's chosen feature: the AI must never forget anything about the user.
+
+### Persistent conversations (`src/routes/ai-conversations.ts`, `ai_conversations` + `ai_messages` tables)
+- **`POST /api/v1/ai/conversations`** — create a chat (`title`, optional `app_id` — apps come from v3.5, ownership-checked).
+- **`GET /api/v1/ai/conversations`** — list my chats with `message_count` + last-message preview, newest activity first.
+- **`GET /api/v1/ai/conversations/:id`** and **`GET /api/v1/ai/conversations/:id/messages`** — detail + message history (ownership-scoped).
+- **`PATCH /api/v1/ai/conversations/:id`** — rename. **`DELETE /api/v1/ai/conversations/:id`** — delete (messages cascade).
+- **`POST /api/v1/ai/chat` gains `conversation_id`** — the server replays the last 20 turns as context, persists the new user message + assistant reply, updates the conversation, and returns `conversation_id` in the response. Without it, chat stays exactly as stateless as v3.4/v3.5 (fully backwards compatible).
+- **Streaming chats persist too** — the SSE stream is piped through a transform that passes bytes through untouched while decoding frames; on close the reply is saved. A stream failure never breaks persistence or vice versa.
+- Events on the v3.3 bus: `ai.conversation.created/deleted`, `ai.message.created` — any device on the account's SSE stream sees new messages live.
+
+### User memory (`ai_memories` table, `src/lib/ai-memory.ts`)
+- **`POST /api/v1/ai/memory`** / **`GET /api/v1/ai/memory`** / **`DELETE /api/v1/ai/memory/:id`** — add, list and forget facts about the caller. Facts are ≤500 chars, exact-duplicate-proof, capped at 200 per user.
+- Every fact is injected into EVERY chat (new conversation or not) as a system prompt — verified live: a stored "supports Chelsea FC" fact made the model answer correctly in a later chat.
+- **Auto-distillation**: every 4th user turn in a conversation, a background extraction call (small Granite micro model, temperature 0) pulls durable facts — name, location, preferences, goals, projects — and stores them flagged `auto`. The user can see and delete auto facts like any other. Extraction failures are swallowed: memory must never break a chat.
+- The extractor is a separate cheap model, so auto-memory does not run the chat model's quota per-word budget (see Notes).
+
+### Fixes & compat
+- **`extractText` handles the OpenAI-style response shape** (`choices[0].message.content`) in addition to `{response}` — some catalog models (Granite) reply OpenAI-style; this also makes those models usable as the main chat model, not just extractors.
+- Module auth is scoped per sub-path on the new module (`/conversations/*`, `/memory/*`) so the AI module's public `/ai` + `/ai/models` routes stay public — the same catch-all lesson from v3.4.
+- Kill switch `AI_MEMORY_ENABLED=false` → conversations + memory endpoints 503 and chat rejects `conversation_id` (stateless mode).
+- New test UI on the AI page: chats sidebar (create/select/refresh), a rendered chat thread (server history + live streaming bubble), and a memory manager (view facts, see auto-distilled ones, add, forget).
+
+### Notes
+- Per-chat write cost: ~3 D1 writes per turn (user + assistant message + conversation touch). This is the feature's necessary cost; single-write paths elsewhere (v3.3 hotfixes) are untouched.
+- **49/49 live tests passing** (`tests/test-v3.6.mjs`, results in `tests/v3.6-results.txt`), including cross-device sync via a second login, ownership isolation between two accounts, and the auto-extraction round-trip.
+
+---
+
 ## [3.5.0] — 2026-11-30
 
 Milestone "the universal server" — multi-app namespacing: one account fronts many apps, with app-scoped API keys, app-scoped items, and app-tagged events. Test UI gains an Apps console and the API Keys page gets a dedicated default-key card.

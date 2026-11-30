@@ -128,6 +128,48 @@ export async function ensureAuthTables(db: D1Database) {
     // column already exists on a v3.5 database
   }
 
+  // v3.6 migrations: persistent AI conversations + user memory (D1).
+  // Conversations are per-user (optionally app-scoped) so a user keeps
+  // chatting from any device; memories are distilled facts about the
+  // user injected as context so the AI "remembers" everything.
+  await db.prepare(`
+    CREATE TABLE IF NOT EXISTS ai_conversations (
+      id         TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+      user_id    TEXT NOT NULL,
+      app_id     TEXT,
+      title      TEXT NOT NULL DEFAULT 'New chat',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )
+  `).run()
+  await db.prepare(`CREATE INDEX IF NOT EXISTS idx_ai_conv_user ON ai_conversations(user_id, updated_at)`).run()
+  await db.prepare(`
+    CREATE TABLE IF NOT EXISTS ai_messages (
+      id                TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+      conversation_id   TEXT NOT NULL,
+      user_id           TEXT NOT NULL,
+      role              TEXT NOT NULL,
+      content           TEXT NOT NULL,
+      model             TEXT,
+      prompt_tokens     INTEGER,
+      completion_tokens INTEGER,
+      created_at        TEXT NOT NULL DEFAULT (datetime('now'))
+    )
+  `).run()
+  await db.prepare(`CREATE INDEX IF NOT EXISTS idx_ai_msg_conv ON ai_messages(conversation_id, created_at)`).run()
+  await db.prepare(`
+    CREATE TABLE IF NOT EXISTS ai_memories (
+      id                      TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+      user_id                 TEXT NOT NULL,
+      content                 TEXT NOT NULL,
+      source_conversation_id  TEXT,
+      auto                    INTEGER NOT NULL DEFAULT 0,
+      created_at              TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at              TEXT NOT NULL DEFAULT (datetime('now'))
+    )
+  `).run()
+  await db.prepare(`CREATE INDEX IF NOT EXISTS idx_ai_mem_user ON ai_memories(user_id)`).run()
+
   // v3.1 migrations: OTP codes move from plaintext to salted hashes + attempt counter
   try {
     await db.prepare(`ALTER TABLE otp_codes ADD COLUMN code_hash TEXT NOT NULL DEFAULT ''`).run()
@@ -477,6 +519,157 @@ export async function listItemRows(db: D1Database, appId?: string | null) {
     : `SELECT * FROM items ORDER BY id DESC`
   const { results } = appId ? await db.prepare(q).bind(appId).all() : await db.prepare(q).all()
   return results ?? []
+}
+
+/* -- AI conversations & memory (v3.6) -- */
+
+export type ConversationRow = {
+  id: string
+  user_id: string
+  app_id: string | null
+  title: string
+  created_at: string
+  updated_at: string
+  message_count?: number
+  last_message?: string | null
+}
+
+export async function createConversationRow(
+  db: D1Database,
+  userId: string,
+  title = 'New chat',
+  appId: string | null = null
+): Promise<ConversationRow> {
+  const row = await db.prepare(
+    `INSERT INTO ai_conversations (user_id, title, app_id) VALUES (?, ?, ?)
+     RETURNING id, user_id, app_id, title, created_at, updated_at`
+  ).bind(userId, title, appId).first<ConversationRow>()
+  return row as ConversationRow
+}
+
+/** Conversations for this user (ownership-scoped), newest activity first. */
+export async function listConversationRows(db: D1Database, userId: string): Promise<ConversationRow[]> {
+  const { results } = await db.prepare(
+    `SELECT c.id, c.user_id, c.app_id, c.title, c.created_at, c.updated_at,
+            (SELECT COUNT(*) FROM ai_messages m WHERE m.conversation_id = c.id) AS message_count,
+            (SELECT m.content FROM ai_messages m WHERE m.conversation_id = c.id
+              ORDER BY m.created_at DESC LIMIT 1) AS last_message
+     FROM ai_conversations c
+     WHERE c.user_id = ?
+     ORDER BY c.updated_at DESC`
+  ).bind(userId).all<ConversationRow>()
+  return results ?? []
+}
+
+/** Ownership-scoped conversation fetch. */
+export async function getConversationRow(db: D1Database, convId: string, userId: string): Promise<ConversationRow | null> {
+  return await db.prepare(
+    `SELECT id, user_id, app_id, title, created_at, updated_at FROM ai_conversations WHERE id = ? AND user_id = ?`
+  ).bind(convId, userId).first<ConversationRow>()
+}
+
+export async function renameConversationRow(db: D1Database, convId: string, userId: string, title: string) {
+  await db.prepare(
+    `UPDATE ai_conversations SET title = ?, updated_at = datetime('now') WHERE id = ? AND user_id = ?`
+  ).bind(title, convId, userId).run()
+}
+
+/** Delete a conversation and its messages (owner-only). */
+export async function deleteConversationRow(db: D1Database, convId: string, userId: string): Promise<boolean> {
+  const conv = await getConversationRow(db, convId, userId)
+  if (!conv) return false
+  await db.prepare(`DELETE FROM ai_messages WHERE conversation_id = ? AND user_id = ?`).bind(convId, userId).run()
+  await db.prepare(`DELETE FROM ai_conversations WHERE id = ? AND user_id = ?`).bind(convId, userId).run()
+  return true
+}
+
+/** Most recent messages in a conversation (returned oldest-first for the model). */
+export async function listMessageRows(db: D1Database, convId: string, userId: string, limit = 50): Promise<AiMessageRow[]> {
+  const { results } = await db.prepare(
+    `SELECT id, conversation_id, user_id, role, content, model, prompt_tokens, completion_tokens, created_at
+     FROM ai_messages WHERE conversation_id = ? AND user_id = ?
+     ORDER BY created_at DESC LIMIT ?`
+  ).bind(convId, userId, limit).all<AiMessageRow>()
+  return (results ?? []).reverse() // oldest first
+}
+
+export type AiMessageRow = {
+  id: string
+  conversation_id: string
+  user_id: string
+  role: string
+  content: string
+  model: string | null
+  prompt_tokens: number | null
+  completion_tokens: number | null
+  created_at: string
+}
+
+export async function insertMessageRow(
+  db: D1Database,
+  convId: string,
+  userId: string,
+  role: 'user' | 'assistant' | 'system',
+  content: string,
+  model?: string | null,
+  tokens?: { prompt_tokens?: number; completion_tokens?: number } | null
+) {
+  await db.prepare(
+    `INSERT INTO ai_messages (conversation_id, user_id, role, content, model, prompt_tokens, completion_tokens)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
+  ).bind(convId, userId, role, content, model ?? null, tokens?.prompt_tokens ?? null, tokens?.completion_tokens ?? null).run()
+  await db.prepare(`UPDATE ai_conversations SET updated_at = datetime('now') WHERE id = ? AND user_id = ?`).bind(convId, userId).run()
+}
+
+export type MemoryRow = {
+  id: string
+  user_id: string
+  content: string
+  source_conversation_id: string | null
+  auto: number
+  created_at: string
+}
+
+export const MAX_MEMORIES_PER_USER = 200
+
+/** Facts about this user, newest first (injected into chat context). */
+export async function listMemoryRows(db: D1Database, userId: string, limit = MAX_MEMORIES_PER_USER): Promise<MemoryRow[]> {
+  const { results } = await db.prepare(
+    `SELECT id, user_id, content, source_conversation_id, auto, created_at
+     FROM ai_memories WHERE user_id = ? ORDER BY created_at DESC LIMIT ?`
+  ).bind(userId, limit).all<MemoryRow>()
+  return results ?? []
+}
+
+export async function insertMemoryRow(
+  db: D1Database,
+  userId: string,
+  content: string,
+  convId: string | null = null,
+  auto = false
+): Promise<MemoryRow | null> {
+  const text = String(content).trim()
+  if (!text || text.length > 500) return null
+  // No exact duplicates
+  const dup = await db.prepare(`SELECT id FROM ai_memories WHERE user_id = ? AND content = ?`).bind(userId, text).first()
+  if (dup) return null
+  const row = await db.prepare(
+    `INSERT INTO ai_memories (user_id, content, source_conversation_id, auto) VALUES (?, ?, ?, ?)
+     RETURNING id, user_id, content, source_conversation_id, auto, created_at`
+  ).bind(userId, text, convId, auto ? 1 : 0).first<MemoryRow>()
+  // Cap: trim oldest beyond MAX_MEMORIES_PER_USER so the table (and every
+  // chat's context) stays bounded.
+  await db.prepare(
+    `DELETE FROM ai_memories WHERE id IN (
+       SELECT id FROM ai_memories WHERE user_id = ? ORDER BY created_at DESC LIMIT -1 OFFSET ?
+     )`
+  ).bind(userId, MAX_MEMORIES_PER_USER).run()
+  return row ?? null
+}
+
+export async function deleteMemoryRow(db: D1Database, memId: string, userId: string): Promise<boolean> {
+  const res = await db.prepare(`DELETE FROM ai_memories WHERE id = ? AND user_id = ?`).bind(memId, userId).run()
+  return (res.meta?.changes ?? 0) > 0
 }
 
 /* -- Housekeeping (scheduled cleanup) -- */
