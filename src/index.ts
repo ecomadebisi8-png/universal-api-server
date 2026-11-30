@@ -18,6 +18,7 @@ import { rateLimitMiddleware } from './middleware/rate-limit'
 import { requestLogMiddleware } from './middleware/logging'
 import { ensureAuthTablesOnce, pruneOldData } from './lib/db'
 import { scanEventsForWebhooks, deliverDueWebhooks } from './lib/webhooks'
+import { openApiSpec } from './lib/openapi'
 
 import health from './routes/health'
 import auth from './routes/auth'
@@ -87,6 +88,19 @@ app.onError((err, c) => {
 
 app.notFound((c) => c.json({ error: 'Not Found', path: c.req.path }, 404))
 
+// v3.8: OpenAPI docs — public, mounted before the events catch-all.
+app.get('/openapi.json', (c) => c.json(openApiSpec))
+app.get('/docs', (c) =>
+  c.html(`<!DOCTYPE html><html lang="en"><head>
+<meta charset="utf-8"><title>Universal API Server — API docs</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui.css">
+<style>body{margin:0;background:#0b0d12}#swagger-ui{background:#fff;padding:12px;border-radius:12px;margin:12px}</style>
+</head><body><div id="swagger-ui"></div>
+<script src="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui-bundle.js"></script>
+<script>window.ui=SwaggerUIBundle({url:'/openapi.json',dom_id:'#swagger-ui',deepLinking:true})</script>
+</body></html>`))
+
 // Route mounting
 app.route('/', health)
 app.route('/api/v1/auth', auth)
@@ -109,6 +123,8 @@ app.route('/api/v1/auth/api-keys', apiKeysDefault)
 app.route('/api/v1/apps', apps)
 // v3.7: webhook subscriptions (JWT-only, no catch-all auth)
 app.route('/api/v1/webhooks', webhooks)
+// v3.8: OpenAPI (src/lib/openapi.ts) — specific prefixes BEFORE the events
+// catch-all, same rule as ai/webhooks.
 app.route('/api/v1', events)
 
 // Scheduled housekeeping (v3.7 webhooks outbox + v3.1 data prune).
