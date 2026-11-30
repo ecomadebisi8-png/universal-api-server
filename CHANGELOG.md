@@ -5,6 +5,37 @@ to its own GitHub repository named by version (`universal-api-server-v3`, `…-v
 
 ---
 
+## [3.7.0] — 2026-11-30
+
+Milestone "the server calls back" — webhooks. Subscribe any https URL to your
+account's events; the server signs each payload (HMAC-SHA256), delivers from an
+outbox with retries and exponential backoff, and dead-letters hard failures
+where you can see them. Built on the v3.3 real-time event bus. Temiloluwa chose
+webhooks first; the Brevo OTP part of the old v3.6 list is deferred.
+
+### Webhooks (`src/routes/webhooks.ts`, `src/lib/webhooks.ts`, `webhooks` + `webhook_deliveries` tables)
+- **`POST /api/v1/webhooks`** — register `{url, events[], description?}` → the subscription + a `whsec_…` secret shown ONCE (rotate = delete + re-register). https-only (plain http would leak the payload).
+- **`GET /api/v1/webhooks`** — list mine, secret masked. **`GET /api/v1/webhooks/events`** — the subscribable event catalog (public info).
+- **`GET /api/v1/webhooks/:id`** — detail + recent deliveries. **`GET /api/v1/webhooks/:id/deliveries`** — full outbox history (status, attempts, response code, error, next retry).
+- **`PATCH /api/v1/webhooks/:id`** — update url / events / active (pause + resume). **`DELETE /api/v1/webhooks/:id`** — delete; pending deliveries cancelled, delivered history kept.
+- **`POST /api/v1/webhooks/:id/test`** — synchronous signed test POST, returns the HTTP result (verify a receiver before wiring real subscriptions).
+- Ownership-scoped everywhere (404 for other people's webhooks); JWT-only, scoped per sub-path so the events catch-all and the AI module's public routes stay intact.
+
+### Delivery engine (outbox)
+- **SCAN (cron, every minute):** new events since a watermark → one delivery row per subscribed webhook. The watermark initializes to the current log tip on first run, so historical events are never replayed into new webhooks. Advances only after a full batch is enqueued — no event is skipped.
+- **DELIVER (same tick):** due pending rows (batch of 10) are POSTed with `X-UAS-Signature`, `X-UAS-Event`, `X-UAS-Delivery` headers, 10s timeout. 2xx delivered; 4xx (except 408/429) terminal retry-wise; network errors and 5xx retried with exponential backoff 2m → 4m → … capped at 1h, 8 attempts, then `dead` (visible, never silently dropped).
+- **Signing:** `X-UAS-Signature: t=<unix>,v1=<hex HMAC-SHA256("<t>.<raw body>")>`. Receivers recompute (sample Node verifier ships on the UI page) and reject timestamps older than 5 minutes (anti-replay). **The test suite recomputes the HMAC locally from the stored body and verifies the real live signature.**
+- Events added to the catalog: `ai.conversation.created/deleted`, `ai.message.created`, `ai.memory.added`, `webhook.created/deleted` (v3.5/3.6 events).
+- Kill switch `WEBHOOKS_ENABLED=false` → subscription endpoints 503 and the cron stops scanning/delivering.
+
+### Notes
+- Cron list is now `["* * * * *", "0 4 * * *"]` (minute outbox + daily prune — still within the free plan's 3 triggers).
+- Cloudflare crons are best-effort: a delivery may land on the tick after its event. The suite polls accordingly.
+- **34/34 live tests passing** (`tests/test-v3.7.mjs`, results in `tests/v3.7-results.txt`): validation, secret-once + masked listing, ownership isolation, live outbox round-trip, real HMAC verification, pause/delete, plus the v3.4 mount-order regressions (public `/ai` + `/ai/models` still public).
+- New test UI page `webhooks.html`: register with secret reveal, catalog, per-webhook outbox with status/attempts/error, signed test, pause/resume/delete.
+
+---
+
 ## [3.6.0] — 2026-11-30
 
 Milestone "the AI remembers" — persistent conversation history + distilled user memory. Every chat is saved in D1, syncs across devices, and the server carries durable facts about each user into every chat's context. Temiloluwa's chosen feature: the AI must never forget anything about the user.

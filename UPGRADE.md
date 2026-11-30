@@ -47,20 +47,29 @@ optional `conversation_id` (stateless default untouched); streaming chats
 persist too. New AI-page UI: chats sidebar + chat thread + memory manager.
 **49/49 live tests passing.** See CHANGELOG [3.6.0].
 
-## v3.7 — Webhooks, email & DX polish — ⭐ NEXT
+## v3.7 — Webhooks — ✅ SHIPPED (2026-11-30)
 
-(The originally-planned v3.6 list — ships next.)
+Outbox on the v3.3 event bus: subscriptions (`/api/v1/webhooks`, https-only,
+secret shown once), HMAC-SHA256 signing with anti-replay timestamps, cron scan →
+deliver with retries + backoff (2m→1h, 8 attempts, dead-letter visible). New
+`webhooks.html` console with a live outbox view. **34/34 live tests.**
+See CHANGELOG [3.7.0]. Temiloluwa's priority was webhooks-only; OTP email and
+the rest wait.
 
-1. ⭐ **Webhook outbox** — register webhooks (user.created, ai.request…),
-  deliver with retries + HMAC signing. Cloudflare Queues where free-tier
-  allows, cron-driven fallback. 🔴
-2. **Real OTP delivery via Brevo** — wire `send-otp` to Brevo (free tier, no
+## v3.8 — Email delivery, my own model & DX polish — ⭐ NEXT
+
+(The remaining originally-planned v3.6/3.7 list; webhooks shipped in v3.7.)
+
+1. **Real OTP delivery via Brevo** — wire `send-otp` to Brevo (free tier, no
   card needed) so codes actually reach users. 🟡
-3. **Password reset flow** — `/auth/forgot` + `/auth/reset` on top of OTP
+2. **Password reset flow** — `/auth/forgot` + `/auth/reset` on top of OTP
   delivery. 🟢
-4. **"My own model"** — train on Hugging Face (AutoTrain) and upload the
+3. ⭐ **"My own model"** — train on Hugging Face (AutoTrain) and upload the
   `uas-default` LoRA adapter via `wrangler ai finetune` (free during beta,
   <300 MB, rank ≤ 8/32, supported bases only). Full path in `AI-MODELS.md`. 🟡
+4. **SDKs (JS + Python)** — thin typed clients generated from the endpoint map
+  (auth, apps, ai chat/memory, webhooks + signature verify) so the server is
+  usable from anywhere without hand-rolling fetch calls. 🟡
 5. ⭐ **OpenAPI 3.1 spec + Swagger UI** — document every endpoint, generate from
   route definitions, serve `/docs` on the worker. 🟡 huge DX win.
 
@@ -173,6 +182,7 @@ persist too. New AI-page UI: chats sidebar + chat thread + memory manager.
 | v3.4 | `universal-api-server-v3.4` | AI gateway snapshot (private) |
 | v3.5 | `universal-api-server-v3.5` | multi-app namespacing snapshot (private) |
 | v3.6 | `universal-api-server-v3.6` | AI memory snapshot (private) |
+| v3.7 | `universal-api-server-v3.7` | webhooks snapshot (private) |
 | … | … | … |
 
 Rule: the local project folder is always the newest code; when a version ships,

@@ -37,6 +37,8 @@ export type Bindings = {
   AI?: Ai
   /** v3.6 kill switch for persistent conversations + user memory ('false' disables) */
   AI_MEMORY_ENABLED?: string
+  /** v3.7 kill switch for webhook subscriptions ('false' disables) */
+  WEBHOOKS_ENABLED?: string
 }
 
 export type Variables = {

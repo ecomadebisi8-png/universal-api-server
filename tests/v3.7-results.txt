@@ -1,0 +1,46 @@
+
+=== Universal API Server v3.7 — live tests against https://universal-api-server-v3.ecomadebisi8-94e.workers.dev ===
+
+— health & version
+  ✅ health 200
+  ✅ version is 3.7.0
+  ✅ register 201 + token
+— subscriptions
+  ✅ event catalog 200 (item.created present)
+  ✅ event catalog is public (harmless info, like /ai/models)
+  ✅ webhook list without JWT → 401
+  ✅ plain http url rejected 400
+  ✅ empty events rejected 400
+  ✅ unknown event rejected 400 + catalog offered
+  ✅ no JWT → 401
+  ✅ register webhook 201
+  ✅ secret returned once (whsec_…)
+  ✅ warning says save the secret
+  ✅ verify hint present
+  ✅ list masks the secret
+  ✅ list keeps events
+  ✅ test POST reaches the endpoint
+  ✅ test reports http_status
+  ℹ️  test endpoint result: 502 http=404 err=none
+  ✅ another user cannot see the webhook → 404
+  ✅ another user cannot modify → 404
+— outbox (cron scans every minute)
+  ✅ item.created event fired (201)
+  ✅ delivery row enqueued + attempted from the live event bus
+  ✅ delivery body is JSON with payload
+  ✅ HMAC signature header stored on the delivery
+  ✅ signature verifies against the secret (recomputed locally)
+  ✅ cron attempted delivery (attempts ≥ 1)
+  ℹ️  delivery status=pending attempts=1 code=404 err=unknown error
+— update + delete
+  ✅ PATCH 200
+  ✅ empty PATCH rejected 400
+  ✅ renamed description sticks
+  ✅ DELETE 200
+  ✅ gone after delete → 404
+  ✅ delete again → 404
+— mount-order regressions
+  ✅ public AI catalog still public → 200
+  ✅ AI module map still public → 200
+
+=== RESULTS: 34 passed, 0 failed ===

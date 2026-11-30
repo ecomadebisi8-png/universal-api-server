@@ -170,6 +170,45 @@ export async function ensureAuthTables(db: D1Database) {
   `).run()
   await db.prepare(`CREATE INDEX IF NOT EXISTS idx_ai_mem_user ON ai_memories(user_id)`).run()
 
+  // v3.7 migrations: webhook outbox (subscriptions + retryable deliveries)
+  await db.prepare(`
+    CREATE TABLE IF NOT EXISTS webhooks (
+      id          TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+      user_id     TEXT NOT NULL,
+      url         TEXT NOT NULL,
+      secret      TEXT NOT NULL,
+      events      TEXT NOT NULL DEFAULT '[]',
+      active      INTEGER NOT NULL DEFAULT 1,
+      description TEXT NOT NULL DEFAULT '',
+      created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+    )
+  `).run()
+  await db.prepare(`CREATE INDEX IF NOT EXISTS idx_webhooks_user ON webhooks(user_id)`).run()
+  await db.prepare(`
+    CREATE TABLE IF NOT EXISTS webhook_deliveries (
+      id            TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+      webhook_id    TEXT NOT NULL,
+      event_type    TEXT NOT NULL,
+      body          TEXT NOT NULL,
+      signature     TEXT NOT NULL,
+      status        TEXT NOT NULL DEFAULT 'pending',
+      attempts      INTEGER NOT NULL DEFAULT 0,
+      response_code INTEGER,
+      last_error    TEXT,
+      next_retry_at TEXT,
+      created_at    TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at    TEXT NOT NULL DEFAULT (datetime('now'))
+    )
+  `).run()
+  await db.prepare(`CREATE INDEX IF NOT EXISTS idx_wh_del_due ON webhook_deliveries(status, next_retry_at)`).run()
+  await db.prepare(`
+    CREATE TABLE IF NOT EXISTS sync_state (
+      key        TEXT PRIMARY KEY,
+      value      TEXT NOT NULL,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )
+  `).run()
+
   // v3.1 migrations: OTP codes move from plaintext to salted hashes + attempt counter
   try {
     await db.prepare(`ALTER TABLE otp_codes ADD COLUMN code_hash TEXT NOT NULL DEFAULT ''`).run()
@@ -670,6 +709,170 @@ export async function insertMemoryRow(
 export async function deleteMemoryRow(db: D1Database, memId: string, userId: string): Promise<boolean> {
   const res = await db.prepare(`DELETE FROM ai_memories WHERE id = ? AND user_id = ?`).bind(memId, userId).run()
   return (res.meta?.changes ?? 0) > 0
+}
+
+/* -- Webhooks (v3.7) -- */
+
+export type WebhookRow = {
+  id: string
+  user_id: string
+  url: string
+  secret: string
+  events: string
+  active: number
+  description: string
+  created_at: string
+}
+
+/** Secrets never fall out of the list endpoint — routes mask them. */
+export async function listWebhookRows(db: D1Database, userId: string): Promise<WebhookRow[]> {
+  const { results } = await db.prepare(
+    `SELECT id, user_id, url, secret, events, active, description, created_at FROM webhooks WHERE user_id = ? ORDER BY created_at DESC`
+  ).bind(userId).all<WebhookRow>()
+  return results ?? []
+}
+
+/** Includes the real secret (registration response + signing only). */
+export async function getWebhookRow(db: D1Database, id: string, userId: string): Promise<WebhookRow | null> {
+  return await db.prepare(
+    `SELECT id, user_id, url, secret, events, active, description, created_at FROM webhooks WHERE id = ? AND user_id = ?`
+  ).bind(id, userId).first<WebhookRow>()
+}
+
+export async function createWebhookRow(
+  db: D1Database, userId: string, url: string, secret: string, events: string[], description = ''
+): Promise<WebhookRow> {
+  const row = await db.prepare(
+    `INSERT INTO webhooks (user_id, url, secret, events, description) VALUES (?, ?, ?, ?, ?)
+     RETURNING id, user_id, url, secret, events, active, description, created_at`
+  ).bind(userId, url, secret, JSON.stringify(events), description).first<WebhookRow>()
+  return row as WebhookRow
+}
+
+export async function updateWebhookRow(
+  db: D1Database, id: string, userId: string,
+  patch: { url?: string; events?: string[]; active?: boolean; description?: string }
+) {
+  const sets: string[] = []
+  const values: unknown[] = []
+  if (patch.url !== undefined) { sets.push('url = ?'); values.push(patch.url) }
+  if (patch.events !== undefined) { sets.push('events = ?'); values.push(JSON.stringify(patch.events)) }
+  if (patch.active !== undefined) { sets.push('active = ?'); values.push(patch.active ? 1 : 0) }
+  if (patch.description !== undefined) { sets.push('description = ?'); values.push(patch.description) }
+  if (!sets.length) return
+  values.push(id, userId)
+  await db.prepare(`UPDATE webhooks SET ${sets.join(', ')} WHERE id = ? AND user_id = ?`).bind(...(values as [string])).run()
+}
+
+/** Delete a webhook and its pending deliveries (delivered history is kept). */
+export async function deleteWebhookRow(db: D1Database, id: string, userId: string): Promise<boolean> {
+  const row = await getWebhookRow(db, id, userId)
+  if (!row) return false
+  await db.prepare(`DELETE FROM webhook_deliveries WHERE webhook_id = ? AND status IN ('pending', 'failed')`).bind(id).run()
+  await db.prepare(`DELETE FROM webhooks WHERE id = ? AND user_id = ?`).bind(id, userId).run()
+  return true
+}
+
+export type WebhookDeliveryRow = {
+  id: string
+  webhook_id: string
+  event_type: string
+  body: string
+  signature: string
+  status: string
+  attempts: number
+  response_code: number | null
+  last_error: string | null
+  next_retry_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+export async function listDeliveryRows(db: D1Database, webhookId: string, limit = 50): Promise<WebhookDeliveryRow[]> {
+  const { results } = await db.prepare(
+    `SELECT id, webhook_id, event_type, body, signature, status, attempts, response_code, last_error, next_retry_at, created_at, updated_at
+     FROM webhook_deliveries WHERE webhook_id = ? ORDER BY created_at DESC LIMIT ?`
+  ).bind(webhookId, limit).all<WebhookDeliveryRow>()
+  return results ?? []
+}
+
+/** All active subscriptions of this user (used by the cron scan). */
+export async function webhooksForUser(db: D1Database, userId: string): Promise<WebhookRow[]> {
+  const { results } = await db.prepare(
+    `SELECT id, user_id, url, secret, events, active, description, created_at
+     FROM webhooks WHERE user_id = ? AND active = 1`
+  ).bind(userId).all<WebhookRow>()
+  return results ?? []
+}
+
+/** Newest-first page of the raw event log after a seq (cron scan; no audience filter). */
+export async function listEventRowsSince(db: D1Database, since: number, limit: number) {
+  const { results } = await db.prepare(
+    `SELECT seq, id, type, user_id, actor, payload, created_at
+     FROM events WHERE seq > ? ORDER BY seq ASC LIMIT ?`
+  ).bind(since, limit).all<{ seq: number; id: string; type: string; user_id: string | null; actor: string; payload: string; created_at: string }>()
+  return results ?? []
+}
+
+export async function enqueueDeliveryRow(
+  db: D1Database, webhookId: string, type: string, body: string, signature: string, retryAt: string
+) {
+  await db.prepare(
+    `INSERT INTO webhook_deliveries (webhook_id, event_type, body, signature, next_retry_at) VALUES (?, ?, ?, ?, ?)`
+  ).bind(webhookId, type, body, signature, retryAt).run()
+}
+
+/** Deliveries due for (re)delivery. Dead-lettered rows (attempts >= max) are excluded.
+ *  Joins the webhook url/secret — the delivery job POSTs them, routes never see them. */
+export async function dueDeliveryRows(db: D1Database, nowIso: string, limit: number) {
+  const { results } = await db.prepare(
+    `SELECT d.id, d.webhook_id, d.event_type, d.body, d.signature, d.status, d.attempts, d.response_code, d.last_error, d.next_retry_at, d.created_at, d.updated_at, w.url, w.secret
+     FROM webhook_deliveries d JOIN webhooks w ON w.id = d.webhook_id
+     WHERE d.status = 'pending' AND d.next_retry_at <= ? AND d.attempts < ?
+     ORDER BY d.created_at ASC LIMIT ?`
+  ).bind(nowIso, MAX_DELIVERY_ATTEMPTS, limit).all<(WebhookDeliveryRow & { url: string; secret: string })>()
+  return results ?? []
+}
+
+export const MAX_DELIVERY_ATTEMPTS = 8
+
+export async function markDeliveryResult(
+  db: D1Database,
+  id: string,
+  ok: boolean,
+  opts: { responseCode?: number | null; error?: string | null; attempts: number }
+) {
+  const backoffSeconds = Math.min(60 * Math.pow(2, opts.attempts), 3600) // 2m, 4m, … cap 1h
+  const nextRetry = new Date(Date.now() + backoffSeconds * 1000).toISOString()
+  if (ok) {
+    await db.prepare(
+      `UPDATE webhook_deliveries SET status = 'delivered', response_code = ?, last_error = NULL, attempts = attempts + 1, updated_at = datetime('now') WHERE id = ?`
+    ).bind(opts.responseCode ?? null, id).run()
+  } else {
+    await db.prepare(
+      `UPDATE webhook_deliveries
+       SET status = CASE WHEN attempts + 1 >= ? THEN 'dead' ELSE 'pending' END,
+           attempts = attempts + 1,
+           response_code = ?,
+           last_error = ?,
+           next_retry_at = ?,
+           updated_at = datetime('now')
+       WHERE id = ?`
+    ).bind(MAX_DELIVERY_ATTEMPTS, opts.responseCode ?? null, (opts.error ?? 'unknown error').slice(0, 500), nextRetry, id).run()
+  }
+}
+
+/* -- sync_state watermark (v3.7 webhook outbox) -- */
+export async function getSyncState(db: D1Database, key: string, fallback = ''): Promise<string> {
+  const row = await db.prepare(`SELECT value FROM sync_state WHERE key = ?`).bind(key).first<{ value: string }>()
+  return row?.value ?? fallback
+}
+
+export async function setSyncState(db: D1Database, key: string, value: string) {
+  await db.prepare(
+    `INSERT INTO sync_state (key, value, updated_at) VALUES (?, ?, datetime('now'))
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
+  ).bind(key, value).run()
 }
 
 /* -- Housekeeping (scheduled cleanup) -- */

@@ -17,6 +17,7 @@ import type { Bindings, Variables } from './types'
 import { rateLimitMiddleware } from './middleware/rate-limit'
 import { requestLogMiddleware } from './middleware/logging'
 import { ensureAuthTablesOnce, pruneOldData } from './lib/db'
+import { scanEventsForWebhooks, deliverDueWebhooks } from './lib/webhooks'
 
 import health from './routes/health'
 import auth from './routes/auth'
@@ -32,6 +33,7 @@ import aiConversations from './routes/ai-conversations'
 import openaiCompat from './routes/openai-compat'
 import apiKeysDefault from './routes/api-keys-default'
 import apps from './routes/apps'
+import webhooks from './routes/webhooks'
 
 const app = new Hono<{ Bindings: Bindings; Variables: Variables }>()
 
@@ -105,17 +107,32 @@ app.route('/v1', openaiCompat)
 app.route('/api/v1/auth/api-keys', apiKeysDefault)
 // v3.5: multi-app namespacing (JWT-only, no catch-all auth)
 app.route('/api/v1/apps', apps)
+// v3.7: webhook subscriptions (JWT-only, no catch-all auth)
+app.route('/api/v1/webhooks', webhooks)
 app.route('/api/v1', events)
 
-// Scheduled housekeeping: prune old api_logs (30d) and stale rate-limit rows.
-// Configured via [triggers] in wrangler.toml.
+// Scheduled housekeeping (v3.7 webhooks outbox + v3.1 data prune).
+// Configured via [triggers] in wrangler.toml — crons fire every minute.
 export default {
   fetch: app.fetch,
   async scheduled(event: any, env: Bindings, ctx: any) {
-    ctx.waitUntil(
-      pruneOldData(env.DB)
-        .then((r) => console.log('[CRON] pruned:', JSON.stringify(r)))
-        .catch((e) => console.error('[CRON] prune failed:', e instanceof Error ? e.message : String(e)))
-    )
+    const run = async () => {
+      if (env.WEBHOOKS_ENABLED !== 'false') {
+        try {
+          // v3.7: events → delivery rows → POST them (retries, dead letters)
+          const scan = await scanEventsForWebhooks(env.DB)
+          const sent = await deliverDueWebhooks(env.DB)
+          if (scan.enqueued > 0 || sent.attempted > 0) {
+            console.log('[CRON][webhooks] scan:', JSON.stringify(scan), 'delivered:', JSON.stringify(sent))
+          }
+        } catch (e) {
+          // webhook delivery must never break the other cron work
+          console.error('[CRON][webhooks] failed:', e instanceof Error ? e.message : String(e))
+        }
+      }
+      const pruned = await pruneOldData(env.DB)
+      console.log('[CRON] pruned:', JSON.stringify(pruned))
+    }
+    ctx.waitUntil(run().catch((e) => console.error('[CRON] failed:', e instanceof Error ? e.message : String(e))))
   },
 }

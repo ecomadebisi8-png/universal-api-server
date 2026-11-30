@@ -37,6 +37,12 @@ export const EVENT_TYPES = [
   'profile.avatar_removed',
   'app.created',
   'app.deleted',
+  'ai.conversation.created',
+  'ai.conversation.deleted',
+  'ai.message.created',
+  'ai.memory.added',
+  'webhook.created',
+  'webhook.deleted',
 ] as const
 
 export async function publishEvent(
