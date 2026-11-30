@@ -86,6 +86,19 @@ export async function ensureAuthTables(db: D1Database) {
     // column already exists on a v3.2 database
   }
 
+  // v3.4 migrations: API keys gain a class (owner/standard) + an encrypted
+  // plaintext column for the default key only (returned at login).
+  try {
+    await db.prepare(`ALTER TABLE api_keys ADD COLUMN key_class TEXT NOT NULL DEFAULT 'standard'`).run()
+  } catch {
+    // column already exists on a v3.4 database
+  }
+  try {
+    await db.prepare(`ALTER TABLE api_keys ADD COLUMN key_cipher TEXT`).run()
+  } catch {
+    // column already exists on a v3.4 database
+  }
+
   // v3.1 migrations: OTP codes move from plaintext to salted hashes + attempt counter
   try {
     await db.prepare(`ALTER TABLE otp_codes ADD COLUMN code_hash TEXT NOT NULL DEFAULT ''`).run()
@@ -183,6 +196,8 @@ export type ApiKeyRow = {
   key_hash: string
   permissions: string | string[]
   expires_at: string | null
+  /** v3.4: 'owner' (default key) or 'standard' (user-created) */
+  key_class?: string | null
 }
 
 /* -- Users -- */
@@ -286,14 +301,48 @@ export async function createApiKeyRow(
 
 export async function listApiKeyRows(db: D1Database, userId: string) {
   const { results } = await db.prepare(
-    `SELECT id, name, permissions, last_used, created_at, expires_at
+    `SELECT id, name, permissions, last_used, created_at, expires_at, key_class
      FROM api_keys WHERE user_id = ? ORDER BY created_at DESC`
   ).bind(userId).all()
   return results ?? []
 }
 
+/** v3.4: insert with class + optional ciphertext (default key only). */
+export async function createApiKeyRowWithClass(
+  db: D1Database,
+  userId: string,
+  name: string,
+  keyHash: string,
+  permissions: string[],
+  keyClass: 'owner' | 'standard',
+  keyCipher?: string | null
+) {
+  await db
+    .prepare(
+      `INSERT INTO api_keys (user_id, name, key_hash, permissions, key_class, key_cipher)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    )
+    .bind(userId, name, keyHash, JSON.stringify(permissions), keyClass, keyCipher ?? null)
+    .run()
+}
+
+/** The account's owner-class default key (row only). */
+export async function getDefaultKeyRow(db: D1Database, userId: string) {
+  return await db
+    .prepare(
+      `SELECT id, name, key_cipher FROM api_keys WHERE user_id = ? AND key_class = 'owner' ORDER BY created_at DESC LIMIT 1`
+    )
+    .bind(userId)
+    .first<{ id: string; name: string; key_cipher: string | null }>()
+}
+
+/** Hard delete by id (rotation / cleanup — not the ownership-scoped user path). */
+export async function deleteApiKeyRow(db: D1Database, keyId: string, userId: string) {
+  await db.prepare(`DELETE FROM api_keys WHERE id = ? AND user_id = ?`).bind(keyId, userId).run()
+}
+
 export async function getApiKeyByHash(db: D1Database, keyHash: string): Promise<ApiKeyRow | null> {
-  return await db.prepare(`SELECT id, user_id, name, key_hash, permissions, expires_at FROM api_keys WHERE key_hash = ?`).bind(keyHash).first<ApiKeyRow>()
+  return await db.prepare(`SELECT id, user_id, name, key_hash, permissions, expires_at, key_class FROM api_keys WHERE key_hash = ?`).bind(keyHash).first<ApiKeyRow>()
 }
 
 export async function updateApiKeyLastUsed(db: D1Database, keyId: string) {

@@ -90,7 +90,17 @@ apiKeys.delete('/:id', async (c) => {
     return c.json({ error: 'Unauthorized' }, 401)
   }
   const id = c.req.param('id')
-  const changes = await revokeApiKeyRow(c.env.DB, id, user.sub)
+    // v3.4 guard: the owner-class default key is rotate-only, never revocable
+    const rowClass = await c.env.DB.prepare(
+      `SELECT key_class FROM api_keys WHERE id = ? AND user_id = ?`
+    ).bind(id, user.sub).first<{ key_class: string | null }>()
+    if (rowClass?.key_class === 'owner') {
+      return c.json({
+        error: 'The default key cannot be revoked — rotate it instead',
+        hint: 'POST /api/v1/auth/api-keys/default/rotate',
+      }, 403)
+    }
+    const changes = await revokeApiKeyRow(c.env.DB, id, user.sub)
   if (changes > 0) await publishEvent(c.env.DB, user.sub, 'api_key.revoked', { key_id: id })
   await logRequest(c.env.DB, '/api/v1/auth/api-keys/:id', 'DELETE', c.req.header('CF-Connecting-IP') ?? 'unknown', changes > 0 ? 200 : 404, user.sub)
 

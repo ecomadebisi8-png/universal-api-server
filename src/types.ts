@@ -33,6 +33,8 @@ export type Bindings = {
   B2_ENDPOINT?: string
   /** Bucket region, e.g. us-west-004 */
   B2_REGION?: string
+  /** v3.4 Workers AI binding */
+  AI?: Ai
 }
 
 export type Variables = {
@@ -42,5 +44,7 @@ export type Variables = {
     name: string
     permissions: string[]
     user_id?: string | null
+    /** v3.4: 'owner' (default key, biggest AI budget) or 'standard' */
+    key_class?: 'owner' | 'standard'
   }
 }

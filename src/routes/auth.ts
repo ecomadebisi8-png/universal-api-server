@@ -31,6 +31,7 @@ import {
   verifyOTP,
 } from '../lib/db'
 import { publishEvent } from '../lib/events'
+import { createDefaultKeyForUser, getDefaultKeyPlain } from '../lib/default-key'
 
 const auth = new Hono<{ Bindings: Bindings; Variables: Variables }>()
 
@@ -83,6 +84,10 @@ auth.post('/register', async (c) => {
   await storeRefreshToken(c.env.DB, userId, refreshHash, refreshExpires)
   await publishEvent(c.env.DB, userId, 'user.registered', { email_domain: body.email.split('@')[1] ?? '' })
 
+  // v3.4: every account gets its owner-class default API key at signup
+  const defaultKey = await createDefaultKeyForUser(c.env.DB, userId, c.env.JWT_SECRET)
+  await publishEvent(c.env.DB, userId, 'api_key.created', { key_id: 'default', class: 'owner' })
+
   await logRequest(c.env.DB, '/api/v1/auth/register', 'POST', c.req.header('CF-Connecting-IP') ?? 'unknown', 201, userId)
 
   return c.json({
@@ -90,6 +95,7 @@ auth.post('/register', async (c) => {
     user: { id: userId, email: body.email, role: 'user' },
     access_token: accessToken,
     refresh_token: refreshToken,
+    default_api_key: defaultKey,
     expires_in: JWT_ACCESS_TTL_MS / 1000,
   }, 201)
 })
@@ -120,6 +126,9 @@ auth.post('/login', async (c) => {
   await storeRefreshToken(c.env.DB, user.id, refreshHash, refreshExpires)
   await publishEvent(c.env.DB, user.id, 'user.login', {})
 
+  // v3.4: the default key is re-loaded on every login (decrypted per request)
+  const defaultKey = await getDefaultKeyPlain(c.env.DB, user.id, c.env.JWT_SECRET)
+
   await logRequest(c.env.DB, '/api/v1/auth/login', 'POST', c.req.header('CF-Connecting-IP') ?? 'unknown', 200, user.id)
 
   return c.json({
@@ -127,6 +136,7 @@ auth.post('/login', async (c) => {
     user: { id: user.id, email: user.email, role: user.role },
     access_token: accessToken,
     refresh_token: refreshToken,
+    default_api_key: defaultKey,
     expires_in: JWT_ACCESS_TTL_MS / 1000,
   })
 })
@@ -330,6 +340,9 @@ auth.post('/verify-otp', async (c) => {
   const refreshExpires = new Date(Date.now() + JWT_REFRESH_TTL_MS).toISOString()
   await storeRefreshToken(c.env.DB, user.id, refreshHash, refreshExpires)
 
+  // v3.4: OTP login is a login path too — the default key comes along
+  const defaultKey = await getDefaultKeyPlain(c.env.DB, user.id, c.env.JWT_SECRET)
+
   await logRequest(c.env.DB, '/api/v1/auth/verify-otp', 'POST', c.req.header('CF-Connecting-IP') ?? 'unknown', 200, user.id)
 
   return c.json({
@@ -337,6 +350,7 @@ auth.post('/verify-otp', async (c) => {
     user: { id: user.id, email: user.email, role: user.role },
     access_token: accessToken,
     refresh_token: refreshToken,
+    default_api_key: defaultKey,
     expires_in: JWT_ACCESS_TTL_MS / 1000,
   })
 })

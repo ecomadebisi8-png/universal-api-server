@@ -18,6 +18,10 @@ REALTIME_ENABLED = "true"
 [observability]
 enabled = true
 
+# v3.4: Workers AI binding (free tier: 10k neurons/day)
+[ai]
+binding = "AI"
+
 [[d1_databases]]
 binding = "DB"
 database_name = "universal-api-db-v3"

@@ -5,6 +5,40 @@ to its own GitHub repository named by version (`universal-api-server-v3`, `…-v
 
 ---
 
+## [3.4.0] — 2026-11-30
+
+Milestone "the server gets a brain" — Cloudflare Workers AI gateway with per-key quotas, owner-class default API keys (minted at signup, reloaded at every login), and an OpenAI-compatible endpoint. **21/21 live tests passing.**
+
+### AI gateway (`src/lib/ai.ts`, `src/routes/ai.ts`)
+- **`POST /api/v1/ai/chat`** — messages in, completion out; `model`, `max_tokens`, `temperature`, `finetune`, `stream` options. Streaming passes the Workers AI SSE stream straight through.
+- **`POST /api/v1/ai/embed`** — batch embeddings (1–100 texts) for search/recommendations.
+- **`GET /api/v1/ai/models`** — public catalog: 3 chat + 2 embed models, our LoRA fine-tune first.
+- **`GET /api/v1/ai/quota`** — per-key daily usage.
+- **`POST /v1/chat/completions`** — OpenAI-compatible: any OpenAI SDK points `base_url` at us; unknown model names map to the default fine-tune.
+- Default chat model is our own LoRA adapter `uas-default` (mistral-7b base); raw chat template via `raw: true`.
+- AI usage emits `ai.request` / `ai.quota_exceeded` events on the v3.3 event bus.
+
+### Default API keys (`src/lib/default-key.ts`, `src/lib/key-store.ts`)
+- Every account gets **one owner-class key at signup** (`sk_live_…`), permissions `read/write/admin`, largest daily AI budget.
+- **Reloaded on every login** (password + OTP): plaintext is AES-GCM encrypted at rest (HKDF from `JWT_SECRET`), decrypted per request — a DB dump alone can't expose it.
+- User-created keys are `standard` class: smaller budget, and **cannot revoke the default key** (403 — rotate only). `POST /api/v1/auth/api-keys/default/rotate` re-issues.
+
+### Quotas (`src/lib/ai-quota.ts`)
+- D1 `ai_usage` table, per-key daily token budgets: owner keys get the biggest budget, standard keys a smaller one. Exceeded → 429 + `Retry-After`.
+- Streaming is metered with a floor estimate so quota can't be bypassed by streaming.
+
+### Fixes
+- **Mount-order 401 on the public catalog** — the events app mounts at `/api/v1` with auth on `*`, so mounting it before `/api/v1/ai` 401'd unauthenticated requests to `/ai/models`. Specific prefixes now mount before the catch-all.
+- Bad `messages` bodies (non-array) return 400 instead of 500.
+
+### Test UI
+- New `test-ui/ai.html` playground: chat (plain + streaming), embeddings, quota card, default-key load/rotate — synced to the canonical Pages URL.
+
+### Tests
+- `tests/test-v3.4.mjs` — **21/21 passing against production** (`tests/v3.4-results.txt`): default-key lifecycle, owner-class enforcement, rotate semantics, AI chat/embed/quota via both auth methods, 400/401 paths, OpenAI-compat shape, db regression.
+
+---
+
 ## [3.3.0] — 2026-11-26
 
 Milestone "real-time core" — **push once, appears everywhere**: append-only event bus in D1, live SSE stream, JSON poll, offline sync, plus login-500 hotfixes.

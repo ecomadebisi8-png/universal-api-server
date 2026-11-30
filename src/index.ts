@@ -27,6 +27,9 @@ import projectBeta from './routes/project-beta'
 import database from './routes/database'
 import profile from './routes/profile'
 import events from './routes/events'
+import ai from './routes/ai'
+import openaiCompat from './routes/openai-compat'
+import apiKeysDefault from './routes/api-keys-default'
 
 const app = new Hono<{ Bindings: Bindings; Variables: Variables }>()
 
@@ -89,6 +92,12 @@ app.route('/api/v1/project-alpha', projectAlpha)
 app.route('/api/v1/project-beta', projectBeta)
 app.route('/api/v1/db', database)
 app.route('/api/v1/profile', profile)
+// Mount specific prefixes BEFORE the catch-all events app: events mounts at
+// /api/v1 with authOrApiKey on '*', so it would otherwise 401 unauthenticated
+// requests to the public AI catalog (/api/v1/ai/models) and /v1 routes.
+app.route('/api/v1/ai', ai)
+app.route('/v1', openaiCompat)
+app.route('/api/v1/auth/api-keys', apiKeysDefault)
 app.route('/api/v1', events)
 
 // Scheduled housekeeping: prune old api_logs (30d) and stale rate-limit rows.
