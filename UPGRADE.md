@@ -56,9 +56,19 @@ deliver with retries + backoff (2m→1h, 8 attempts, dead-letter visible). New
 See CHANGELOG [3.7.0]. Temiloluwa's priority was webhooks-only; OTP email and
 the rest wait.
 
-## v3.8 — Email delivery, my own model & DX polish — ⭐ NEXT
+## v3.8 — OpenAPI 3.1 + Swagger UI — ✅ SHIPPED (2026-12-01)
 
-(The remaining originally-planned v3.6/3.7 list; webhooks shipped in v3.7.)
+Temiloluwa picked docs first — it's the base the SDKs generate from.
+`src/lib/openapi.ts` is the single spec source: 48 paths across all modules,
+security declared per endpoint. Live at `GET /openapi.json` and `GET /docs`
+(Swagger UI). Additive-only; no existing route changed. See CHANGELOG [3.8.0].
+
+## v3.9 — SDKs (JS + Python) — ⭐ NEXT
+
+(The next thing Temiloluwa announced: "next we can build sdks next so that we
+can use our server anywhere". Generate/typed clients straight from the shipped
+OpenAPI spec — auth (JWT+api key), apps, db items, ai chat/memory, webhooks +
+signature verify — plus a registry entry (npm/PyPI) per SDK.)
 
 1. **Real OTP delivery via Brevo** — wire `send-otp` to Brevo (free tier, no
   card needed) so codes actually reach users. 🟡
@@ -183,6 +193,7 @@ the rest wait.
 | v3.5 | `universal-api-server-v3.5` | multi-app namespacing snapshot (private) |
 | v3.6 | `universal-api-server-v3.6` | AI memory snapshot (private) |
 | v3.7 | `universal-api-server-v3.7` | webhooks snapshot (private) |
+| v3.8 | `universal-api-server-v3.8` | OpenAPI docs snapshot (private) |
 | … | … | … |
 
 Rule: the local project folder is always the newest code; when a version ships,

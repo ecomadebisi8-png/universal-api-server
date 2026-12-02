@@ -5,6 +5,30 @@ to its own GitHub repository named by version (`universal-api-server-v3`, `…-v
 
 ---
 
+## [3.8.0] — 2026-12-01
+
+"Docs first" — the OpenAPI layer Temiloluwa chose next, and the foundation the
+JS/Python SDKs generate from. Additive-only: not a single existing route moved.
+
+### OpenAPI 3.1 + Swagger UI (`src/lib/openapi.ts`, `GET /openapi.json`, `GET /docs`)
+- Full spec covering all 10 modules, 48 paths: auth (register/login/refresh/
+  logout/OTP/change-password), api-keys (list/create/rotate/default), apps
+  (CRUD + app-scoped keys), database items, AI (chat/embed/models/quota,
+  conversations, memory, OpenAI-compat `/v1/chat/completions` + `/v1/models`),
+  events (SSE stream, history, sync/changes), webhooks (register/list/inspect/
+  deliveries/test/pause/delete), profile + B2 avatars, admin (stats/users/roles/
+  logs).
+- Per-endpoint security declared: which endpoints are public, which need the
+  JWT bearer, which accept `X-API-Key`; request bodies and error responses
+  modelled; `Register`/`AuthResult` shared schemas.
+- `GET /docs` serves Swagger UI from the CDN pointed at `/openapi.json` —
+  browse + try every endpoint in the browser. Public, like `/ai/models`.
+- Mounted before the events catch-all (v3.4 mount-order rule — comment in
+  `src/index.ts`). tsc + dry-run clean. Live-verified: `/openapi.json` 200
+  with 48 paths; `/docs` serves the Swagger shell.
+
+---
+
 ## [3.7.0] — 2026-11-30
 
 Milestone "the server calls back" — webhooks. Subscribe any https URL to your

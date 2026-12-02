@@ -104,6 +104,8 @@ Base URL below is shortened to what follows
 | Method | Endpoint | Auth | What it does |
 |---|---|---|---|
 | GET | `/` | — | service heartbeat: version, uptime, env, D1 status |
+| GET | `/openapi.json` | — | the full OpenAPI 3.1 spec (SDKs generate from this) |
+| GET | `/docs` | — | Swagger UI — every endpoint, tryable in a browser |
 
 The root payload also states the local date/time (Africa/Lagos), handy for
 debugging timezone bugs.
@@ -264,6 +266,17 @@ signed URLs minted by the worker (no public bucket).
 `GET /logs`, `GET /me`.
 
 ---
+
+## 3.5. API docs (browse and try every endpoint)
+
+- **`GET /openapi.json`** — the full OpenAPI 3.1 spec (48 paths, security declared
+  per endpoint). This is the machine-readable contract; SDK generators and
+  Postman both consume it.
+- **`GET /docs`** — Swagger UI in your browser: every endpoint clickable, with
+  the right auth declared, so you can fire real calls against the live worker
+  without writing any code.
+
+Both are public, like the AI model catalog.
 
 ## 5. How to use it — three ways
 
@@ -475,10 +488,11 @@ secrets = AES-GCM with a worker secret. Nothing sensitive ships in plaintext.
 
 ## 13. Roadmap
 
-- **v3.8** — real OTP email delivery (Brevo, free tier), password reset,
-  `uas-default` LoRA training (Hugging Face AutoTrain → `wrangler ai finetune`)
-- **v3.9** — generated SDKs (JS + Python), OpenAPI 3.1 + Swagger UI, Zod
+- **v3.8** — ✅ OpenAPI 3.1 + Swagger UI — shipped, see §3.5
+- **v3.9** — generated SDKs (JS + Python) from the OpenAPI spec, Zod
   validation, cursor pagination, rate-limit headers
+- **v3.10+** — real OTP email delivery (Brevo), password reset, `uas-default`
+  LoRA training (Hugging Face AutoTrain → `wrangler ai finetune`)
 - **v4.0+** — multi-tenant workspaces, OAuth2-as-provider, Durable Object
   realtime rooms, queues for all background work
 

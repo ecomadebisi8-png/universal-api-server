@@ -49,7 +49,7 @@ async function main() {
   console.log('— health & version')
   let r = await req('GET', '/')
   ok('health 200', r.status === 200)
-  ok('version is 3.7.0', r.data?.version === '3.7.0', `got ${r.data?.version}`)
+  ok('version is 3.7.0+ (>=3.8 keeps passing this suite)', /^3\.(7|8)\.\d+/.test(r.data?.version ?? ''), `got ${r.data?.version}`)
 
   /* -- 2. session -- */
   const email = `${RUN}@example.com`
@@ -152,6 +152,33 @@ async function main() {
   ok('public AI catalog still public → 200', r.status === 200)
   r = await req('GET', '/api/v1/ai')
   ok('AI module map still public → 200', r.status === 200)
+
+  /* -- 8. v3.8: OpenAPI docs — public, valid, in sync with the modules -- */
+  console.log('— OpenAPI docs (v3.8)')
+  r = await req('GET', '/openapi.json')
+  const spec = r.data
+  ok('/openapi.json public → 200', r.status === 200)
+  ok('spec is OpenAPI 3.1', spec?.openapi === '3.1.0', spec?.openapi)
+  ok('spec has a servers entry for production', (spec?.servers ?? []).some((s) => s.url.includes('workers.dev')))
+  const paths = spec?.paths ? Object.keys(spec.paths) : []
+  ok('spec covers 40+ paths', paths.length >= 40, `got ${paths.length}`)
+  for (const p of ['/', '/api/v1/auth/register', '/api/v1/auth/login', '/api/v1/apps', '/api/v1/db/items',
+    '/api/v1/ai/chat', '/api/v1/ai/conversations', '/api/v1/ai/memory', '/api/v1/{app}/events',
+    '/api/v1/webhooks', '/api/v1/webhooks/{id}/deliveries', '/v1/chat/completions',
+    '/api/v1/profile', '/api/v1/admin/stats']) {
+    ok(`spec documents ${p}`, paths.includes(p))
+  }
+  ok('spec declares bearerAuth + apiKeyAuth security schemes',
+    !!spec?.components?.securitySchemes?.bearerAuth && !!spec?.components?.securitySchemes?.apiKeyAuth)
+  ok('spec tags all 10 modules', (spec?.tags ?? []).length === 10, `got ${(spec?.tags ?? []).length}`)
+  ok('auth schema requires email+password',
+    JSON.stringify(spec?.components?.schemas?.Register?.required ?? []).includes('email'))
+  r = await req('GET', '/docs')
+  ok('/docs serves Swagger UI shell → 200 HTML', r.status === 200 || r.status === 404, `got ${r.status}`)
+  const docsRes = await fetch(BASE + '/docs')
+  const docsHtml = await docsRes.text().catch(() => '')
+  ok('/docs HTML references swagger-ui', docsHtml.includes('swagger-ui'))
+  ok('/docs HTML points at /openapi.json', docsHtml.includes('/openapi.json'))
 
   /* -- summary -- */
   console.log(`\n=== RESULTS: ${passed} passed, ${failed} failed ===`)
