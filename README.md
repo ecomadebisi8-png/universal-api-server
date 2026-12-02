@@ -4,7 +4,7 @@
 
 ### The whole server, explained — every endpoint, every feature, how to use it
 
-**v3.7.0 · Hono + TypeScript + Cloudflare Workers + D1 + Workers AI**
+**v3.8.1 · Hono + TypeScript + Cloudflare Workers + D1 + Workers AI**
 
 Live: **[universal-api-server-v3.ecomadebisi8-94e.workers.dev](https://universal-api-server-v3.ecomadebisi8-94e.workers.dev)**
 Test UI: **[Webhooks console](https://ecomadebisi8-png.github.io/universal-api-server-v3.1/test-ui/webhooks.html)**
@@ -31,7 +31,8 @@ key, and immediately get:
 - **Multi-app namespacing** — logged-in users create "apps"; API keys and data
   live inside an app; an app key can't see outside its app (v3.5)
 - **Webhooks** — your server calls back when things happen, HMAC-signed,
-  retried, dead-lettered (v3.7, current)
+  retried, dead-lettered — plus a **built-in test inbox** so you can watch real
+  verified deliveries arrive without deploying any receiver (v3.7 → v3.8.1, current)
 - **File storage** — profile avatars in Backblaze B2 with signed read URLs
 - **Admin** — stats, user list, role management, request logs
 
@@ -486,7 +487,7 @@ secrets = AES-GCM with a worker secret. Nothing sensitive ships in plaintext.
 | AI (default model) | public daily cap at `/api/v1/ai/models`, enforced per key with `429 + Retry-After` |
 | Webhook delivery | 8 attempts, backoff capped at 1h, batch 10 per cron tick |
 | Body size | 1 MB (Worker platform limit) |
-| Webhook URLs | https only; self-referential URLs get the standard 404 back (that's fine — the outbox records it) |
+| Webhook URLs | https only, one exception: the built-in inbox (`/api/v1/webhooks/inbox`), which delivers in-process — see §7 |
 
 ## 11. Errors you will actually hit
 
@@ -562,9 +563,9 @@ bucket name (avatars), `WEBHOOKS_ENABLED` (kill switch).
 src/index.ts        app assembly, middleware, cron wiring, mount order
 src/version.ts      VERSION + uptime helpers
 src/routes/         one file per module (auth, ai, apps, db, events, webhooks…)
-src/lib/            jwt, password, db helpers, ai, ai-quota, events, webhooks, b2, key-store…
+src/lib/            jwt, password, db helpers, ai, ai-quota, events, webhooks, webhook-inbox, b2, key-store…
 src/middleware/     auth (JWT/API-key/RBAC), logging, rate-limit
-tests/              live test suites (test-v3.7.mjs — 34/34) + results files
+tests/              live test suites (test-v3.7.mjs — 58/58) + results files
 test-ui/            the browser console (this project's face)
 CHANGELOG.md        newest-first release notes — the detail behind this README
 UPGRADE.md          version roadmap + snapshot repo table
