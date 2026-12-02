@@ -805,6 +805,77 @@ export async function webhooksForUser(db: D1Database, userId: string): Promise<W
   return results ?? []
 }
 
+/* -- Test inbox (v3.8) — the built-in signed receiver -- */
+
+export type InboxRow = {
+  id: string
+  webhook_id: string | null
+  event_type: string
+  body: string
+  signature: string | null
+  verified: number
+  receive_note: string | null
+  created_at: string
+}
+
+/** Create the inbox table (called once per isolate like the other bootstraps). */
+export async function createInboxTable(db: D1Database) {
+  await db.prepare(`
+    CREATE TABLE IF NOT EXISTS webhook_inbox (
+      id           TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+      webhook_id   TEXT,
+      event_type   TEXT NOT NULL,
+      body         TEXT NOT NULL,
+      signature    TEXT,
+      verified     INTEGER NOT NULL DEFAULT 0,
+      receive_note TEXT,
+      created_at   TEXT NOT NULL DEFAULT (datetime('now'))
+    )
+  `).run()
+  await db.prepare(`CREATE INDEX IF NOT EXISTS idx_wh_inbox_user ON webhook_inbox(webhook_id, created_at)`).run()
+}
+
+/** Ownership-scoped inbox fetch (joins through the webhook owner). */
+export async function webhookByIdAny(db: D1Database, id: string): Promise<WebhookRow | null> {
+  return await db.prepare(
+    `SELECT id, user_id, url, secret, events, active, description, created_at FROM webhooks WHERE id = ?`
+  ).bind(id).first<WebhookRow>()
+}
+
+export async function insertInboxRow(
+  db: D1Database,
+  webhookId: string | null,
+  eventType: string,
+  body: string,
+  signature: string | null,
+  verified: boolean,
+  note: string | null,
+) {
+  await db.prepare(
+    `INSERT INTO webhook_inbox (webhook_id, event_type, body, signature, verified, receive_note)
+     VALUES (?, ?, ?, ?, ?, ?)`
+  ).bind(webhookId, eventType, body, signature, verified ? 1 : 0, note).run()
+}
+
+/** Recent inbox rows for this user's webhooks (ownership-scoped through the join). */
+export async function listInboxRows(db: D1Database, userId: string, limit = 30) {
+  const { results } = await db.prepare(
+    `SELECT i.id, i.webhook_id, i.event_type, i.body, i.signature, i.verified, i.receive_note, i.created_at
+     FROM webhook_inbox i
+     JOIN webhooks w ON w.id = i.webhook_id
+     WHERE w.user_id = ?
+     ORDER BY i.created_at DESC LIMIT ?`
+  ).bind(userId, limit).all<InboxRow>()
+  return results ?? []
+}
+
+export async function clearInboxRows(db: D1Database, userId: string): Promise<number> {
+  const res = await db.prepare(
+    `DELETE FROM webhook_inbox WHERE webhook_id IN (SELECT id FROM webhooks WHERE user_id = ?)`
+  ).bind(userId).run()
+  return res.meta?.changes ?? 0
+}
+
 /** Newest-first page of the raw event log after a seq (cron scan; no audience filter). */
 export async function listEventRowsSince(db: D1Database, since: number, limit: number) {
   const { results } = await db.prepare(

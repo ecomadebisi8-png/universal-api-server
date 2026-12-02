@@ -5,6 +5,42 @@ to its own GitHub repository named by version (`universal-api-server-v3`, `…-v
 
 ---
 
+## [3.8.1] — 2026-12-02
+
+"The server receives its own webhooks" — the built-in test inbox. Point any
+subscription at `/api/v1/webhooks/inbox` and real signed deliveries land where
+you can see them: **verified=YES** with the actual HMAC. No external service,
+no ngrok, no deploy of a receiver.
+
+### Built-in test inbox (`src/lib/webhook-inbox.ts`, `src/routes/webhooks.ts`)
+- `POST /api/v1/webhooks/inbox` — the receiver. Reads the raw body, verifies
+  `X-UAS-Signature` against the **stored subscription secret** (real HMAC,
+  5-min anti-replay), stores the row in `webhook_inbox`. Always answers 200 —
+  rejecting would only feed the retry machinery; the row records the verdict.
+- `GET /api/v1/webhooks/inbox` (JWT, ownership-scoped through the webhook join)
+  + `DELETE /api/v1/webhooks/inbox` — watch and clear.
+- **Delivery engine special-case:** Cloudflare serves a **404 when a worker
+  fetches its own `*.workers.dev` hostname** (outbound fetch to other hosts
+  works fine — verified with a canary). So inbox targets are delivered
+  **in-process**: the payload is still HMAC-signed with the real secret and
+  verified back — identical cryptography, just no network hop. External URLs
+  still go over real HTTP, unchanged.
+- Route-order gotcha fixed: `GET /:id` was shadowing `GET /inbox` — the
+  literal `/inbox` handlers are now registered BEFORE the `/:id` routes
+  (comment in `src/routes/webhooks.ts`).
+- Live-verified: webhook → inbox at `signed test → 200` with
+  `verified=YES`, live signature `t=…,v1=…` shown; `item.created` lands via
+  the cron tick.
+- UI: new inbox card on `webhooks.html` — one-click "Create webhook → inbox",
+  auto-refresh, verified badges (✔ HMAC valid / ✘ reason), click-to-copy
+  signatures, and the decoded payload.
+
+### Notes
+- **58/58 live tests** (`tests/test-v3.7.mjs` — all suites live in this one
+  file per Temiloluwa's rule) still pass; version gate widened to 3.7+.
+
+---
+
 ## [3.8.0] — 2026-12-01
 
 "Docs first" — the OpenAPI layer Temiloluwa chose next, and the foundation the

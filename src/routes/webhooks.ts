@@ -29,8 +29,10 @@ import {
   updateWebhookRow,
 } from '../lib/db'
 import { EVENT_TYPES } from '../lib/events'
-import { sendTestWebhook } from '../lib/webhooks'
+import { isInboxUrl, sendTestWebhook, sendTestWebhookInProcess } from '../lib/webhooks'
 import { publishEvent } from '../lib/events'
+import { ensureInboxTable, recordInboxDelivery } from '../lib/webhook-inbox'
+import { clearInboxRows, listInboxRows } from '../lib/db'
 
 const app = new Hono<{ Bindings: Bindings; Variables: Variables }>()
 
@@ -108,6 +110,23 @@ app.get('/events', (c) =>
   })
 )
 
+/** The inbox viewer (JWT): verified lands, newest first. Must register
+    BEFORE the '/:id' routes — '/:id' would otherwise match "inbox". */
+app.get('/inbox', async (c) => {
+  const user = c.get('user')
+  if (!user) return c.json({ error: 'Unauthorized' }, 401)
+  await ensureInboxTable(c.env.DB).catch(() => {})
+  const rows = await listInboxRows(c.env.DB, user.sub, 30)
+  return c.json({ status: 'ok', deliveries: rows, count: rows.length })
+})
+
+app.delete('/inbox', async (c) => {
+  const user = c.get('user')
+  if (!user) return c.json({ error: 'Unauthorized' }, 401)
+  const cleared = await clearInboxRows(c.env.DB, user.sub)
+  return c.json({ status: 'cleared', removed: cleared })
+})
+
 app.get('/:id', async (c) => {
   if (disabled(c)) return c.json({ error: 'Webhooks disabled', enabled: false }, 503)
   const user = c.get('user')
@@ -174,13 +193,40 @@ app.delete('/:id', async (c) => {
   return c.json({ status: 'deleted', id: c.req.param('id'), note: 'Pending deliveries were cancelled; delivered history is kept.' })
 })
 
+/* -- v3.8: the built-in test receiver -------------------------------
+   POSTed by the delivery engine like any external URL — but it IS
+   the worker, so it verifies the real HMAC against the stored
+   secret and shows the result. Point a webhook at /inbox and every
+   real event lands here within a cron tick. Public on purpose:
+   the sender is our own delivery engine, no credentials. */
+
+app.post('/inbox', async (c) => {
+  let body = ''
+  try { body = await c.req.text() } catch { body = '' }
+  await ensureInboxTable(c.env.DB).catch(() => {}) // table may lag on cold start
+  const deliveryId = c.req.header('X-UAS-Delivery') ?? null
+  const eventType = c.req.header('X-UAS-Event') ?? 'unknown'
+  const signature = c.req.header('X-UAS-Signature') ?? null
+  const result = await recordInboxDelivery(c.env.DB, deliveryId, eventType, body, signature)
+  return c.json({
+    status: 'received',
+    verified: result.ok,
+    reason: result.reason ?? null,
+    note: 'Built-in UAS test receiver. This row is visible in the webhooks console.',
+  })
+})
+
 app.post('/:id/test', async (c) => {
   if (disabled(c)) return c.json({ error: 'Webhooks disabled', enabled: false }, 503)
   const user = c.get('user')
   if (!user) return c.json({ error: 'Unauthorized' }, 401)
   const row = await getWebhookRow(c.env.DB, c.req.param('id'), user.sub)
   if (!row) return c.json({ error: 'Webhook not found' }, 404)
-  const result = await sendTestWebhook(row.url, row.secret)
+  // v3.8: inbox URL → deliver in-process (the CF self-fetch 404s; the
+  // signature + verification still run for real — see src/lib/webhooks.ts)
+  const result = isInboxUrl(row.url)
+    ? await sendTestWebhookInProcess(c.env.DB, row.id, row.secret)
+    : await sendTestWebhook(row.url, row.secret)
   return c.json({
     status: result.ok ? 'ok' : 'failed',
     url: row.url,

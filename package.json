@@ -1,6 +1,6 @@
 {
   "name": "universal-api-server",
-  "version": "3.8.0",
+  "version": "3.8.1",
   "private": true,
   "type": "module",
   "description": "Universal API server v3 - TypeScript + Hono on Cloudflare Workers, modular structure",

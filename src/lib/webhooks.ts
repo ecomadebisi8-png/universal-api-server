@@ -30,6 +30,18 @@ import {
   webhooksForUser,
 } from './db'
 import { maxEventSeq } from './events'
+import { recordInboxDelivery } from './webhook-inbox'
+
+/**
+ * v3.8: the built-in inbox URL. Cloudflare serves a 404 when a worker
+ * fetches its own *.workers.dev hostname, so inbox targets are delivered
+ * in-process: the same signed payload, the same real HMAC verification —
+ * just without the network hop. Everything else still goes over HTTP.
+ */
+const INBOX_SUFFIX = '/api/v1/webhooks/inbox'
+export function isInboxUrl(url: string): boolean {
+  return url.endsWith(INBOX_SUFFIX)
+}
 
 const WATERMARK_KEY = 'webhook_last_event_seq'
 const DELIVERY_TIMEOUT_MS = 10_000
@@ -116,6 +128,14 @@ export async function deliverDueWebhooks(db: D1Database): Promise<{ attempted: n
   let delivered = 0
   for (const d of due) {
     try {
+      // Inbox targets are handled in-process: Cloudflare 404s a worker's
+      // fetch of its own hostname. Same signing, same verification, no hop.
+      if (isInboxUrl(d.url)) {
+        const r = await recordInboxDelivery(db, d.webhook_id ?? null, d.event_type, d.body, d.signature)
+        await markDeliveryResult(db, d.id, true, { responseCode: 200, attempts: d.attempts, error: r.ok ? null : `inbox: ${r.reason ?? 'unverified'}` })
+        if (r.ok) delivered++
+        continue
+      }
       const controller = new AbortController()
       const timer = setTimeout(() => controller.abort(), DELIVERY_TIMEOUT_MS)
       const res = await fetch(d.url, {
@@ -145,7 +165,20 @@ export async function deliverDueWebhooks(db: D1Database): Promise<{ attempted: n
  * Send a single test payload immediately (synchronous, no outbox row).
  * Used by POST /api/v1/webhooks/:id/test so users can verify a receiver
  * before wiring real subscriptions.
+ * v3.8: inbox targets only. Cloudflare serves a 404 when a worker fetches
+ * its own *.workers.dev hostname, so the inbox is delivered in-process —
+ * the payload is still HMAC-signed with the real secret and verified back.
  */
+export async function sendTestWebhookInProcess(db: D1Database, webhookId: string, secret: string): Promise<{ ok: boolean; status: number | null; error?: string }> {
+  const body = JSON.stringify({ type: 'webhook.test', data: { hello: 'from Universal API Server', at: new Date().toISOString() } })
+  const { header } = await signBody(secret, body)
+  try {
+    await recordInboxDelivery(db, webhookId, 'webhook.test', body, header)
+    return { ok: true, status: 200 }
+  } catch (e) {
+    return { ok: false, status: null, error: e instanceof Error ? e.message : String(e) }
+  }
+}
 export async function sendTestWebhook(url: string, secret: string): Promise<{ ok: boolean; status: number | null; error?: string }> {
   const body = JSON.stringify({ type: 'webhook.test', data: { hello: 'from Universal API Server', at: new Date().toISOString() } })
   const { header } = await signBody(secret, body)

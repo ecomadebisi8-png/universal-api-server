@@ -223,6 +223,7 @@ Register a URL; the server POSTs every matching event, signed.
 | PATCH | `/:id` | update url/events/active (pause + resume) |
 | DELETE | `/:id` | delete; pending cancelled, delivered history kept |
 | POST | `/:id/test` | synchronous signed test POST → returns the HTTP result |
+| POST/GET/DELETE | `/inbox` | the built-in receiver: point a webhook here, watch verified landings (§7) |
 
 Events you can subscribe to:
 `user.registered`, `user.login`, `api_key.created`, `api_key.deleted`,
@@ -371,7 +372,7 @@ one page per module, all talking to the live worker:
 | `admin.html` | stats, users, roles, logs (admin role) |
 | `ai.html` | AI playground — streaming chat, conversations sidebar, memory manager, OpenAI-compat copy |
 | `events.html` | live SSE stream + cursor sync playground |
-| `webhooks.html` | register webhooks (secret reveal), event catalog, per-webhook outbox with status/attempts/error, signed test, pause/resume/delete, copy-paste Node verifier |
+| `webhooks.html` | register webhooks (secret reveal), event catalog, per-webhook outbox with status/attempts/error, signed test, pause/resume/delete, copy-paste Node verifier, **built-in test inbox** (one-click "Create webhook → inbox" → verified landings with signatures) |
 
 **Traffic light for tokens:** every page has a token bar. If a call returns
 `401`, log in on `auth.html` first; the bar shows whether you're using the JWT
@@ -392,6 +393,30 @@ v1 = hex(HMAC-SHA256(secret, "<t>.<raw body string>"))
 Verify with the snippet in §5B. Reject `t` older than 5 minutes (anti-replay).
 Rotating = delete + re-register (secrets are hashed at rest and only shown at
 creation, exactly like API keys).
+
+### Test it in 60 seconds — the built-in inbox
+Don't want to stand up a receiver just to try webhooks? Point a subscription at
+**`POST /api/v1/webhooks/inbox`** — the worker receives its own webhook,
+verifies the real HMAC against the stored secret, and shows you the verdict.
+A Cloudflare quirk (a worker fetching its own `*.workers.dev` hostname gets a
+404) is handled by delivering inbox URLs **in-process**: identical signing and
+verification, no network hop. External URLs are untouched.
+
+```bash
+# 1. point a webhook at the inbox
+curl -X POST $B/api/v1/webhooks -H "Authorization: Bearer $TOK" \
+  -H 'Content-Type: application/json' \
+  -d "{\"url\":\"$B/api/v1/webhooks/inbox\",\"events\":[\"item.created\"]}"
+
+# 2. fire a real event — POST an item (or use /api/v1/db/items with your key)
+
+# 3. watch the verified landings
+curl $B/api/v1/webhooks/inbox -H "Authorization: Bearer $TOK"
+# → deliveries with "verified": 1 and the actual signature header
+```
+
+In the console (`webhooks.html`) it's one button: **Create webhook → inbox**,
+then trigger any event — verified badges and payloads appear live.
 
 Delivery states you may observe in the outbox: `pending` (queued / waiting for
 retry backoff), `delivered`, `retrying` (attempt N failed, next retry
