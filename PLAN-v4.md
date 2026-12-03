@@ -1,18 +1,21 @@
 # PLAN-v4.md: Universal API Server v4 master plan
 
-> Written 2026-12-02. Execution plan for finishing the v3 line, forking into v4 on a fresh D1 database, then shipping auth completion, admin ops, comms and multi-tenancy as v4.x releases. The next agent in charge reads this together with UPGRADE.md, HANDOFF-v3.7.md and CHANGELOG.md.
+> Written 2026-12-02. Updated 2026-12-03: v3.9.0 is shipped (PART A complete) and `universal-api-db-v4` is created (id `7091410f-8518-4d6a-95c3-ce8dff2cd869`). Execution plan for finishing the v3 line, forking into v4 on a fresh D1 database, then shipping auth completion, admin ops, comms and multi-tenancy as v4.x releases. The next agent in charge reads this together with UPGRADE.md, HANDOFF-v3.7.md and CHANGELOG.md.
 
-## 0. Where we are (v3.8 state)
+## 0. Where we are (v3.9 state)
 
-- Live: https://universal-api-server-v3.ecomadebisi8-94e.workers.dev (version 3.8.0)
+- Live: https://universal-api-server-v3.ecomadebisi8-94e.workers.dev (version 3.9.0)
 - v3.8 shipped: OpenAPI 3.1 + Swagger UI at /docs and /openapi.json (48 paths, 10 module tags)
-- Tests: 58/58 in tests/test-v3.7.mjs (appended per release, no new .mjs per release within the v3 line)
-- DB: universal-api-db-v3 (id 493d267b-4661-40ee-9d3f-cf2e9083a5a3)
-- Release ritual per version: own private repo universal-api-server-v3.x, tag, CHANGELOG entry, milestone email to adebisitemiloluwa8@gmail.com
+- v3.9 shipped: spec repair (ai chat messages[], ai embed texts[], 61 operationIds) + JS SDK (`~/uas-kestrel-12e461`) + Python SDK (`~/uas-python`) + examples
+- Tests: 60/60 in tests/test-v3.7.mjs (58 server + 2 SDK smokes; appended per release, no new .mjs per release within the v3 line)
+- DB: universal-api-db-v3 (id 493d267b-4661-40ee-9d3f-cf2e9083a5a3); v4 DB already created (see PART B)
+- Release ritual per version: own private repo universal-api-server-v3.x, tag, CHANGELOG entry, milestone email to adebisitemiloluwa8@gmail.com (v3.9 ritual complete: repo, tag, CHANGELOG, email)
 
-## PART A: v3.9, the last v3 release (SDKs)
+## PART A: v3.9, the last v3 release (SDKs) — ✅ DONE 2026-12-03
 
 Goal: make the server usable from anywhere with typed clients. Additive only, zero behavior changes, so the v4 fork diff stays clean.
+
+**Completion note:** all 7 steps shipped as v3.9.0 (commit 9d0e95f, live, repo + tag + CHANGELOG + milestone email). SDKs live at `~/uas-kestrel-12e461` (JS) and `~/uas-python` (Python), both 10/10 live smoke, wired into tests/test-v3.7.mjs (60/60 total). Publish names (npm/PyPI) were never confirmed with the user, so publishing stays open.
 
 | # | Step | Notes |
 |---|------|-------|
@@ -30,11 +33,11 @@ Why v3.9 stays boring: v4.0 forks the whole folder. Every extra change in v3.9 i
 
 ### B1. User steps
 
-1. **USER: create the new D1 database**
+1. **Create the new D1 database** — ✅ DONE 2026-12-03 (agent ran it with user approval)
    ```
    wrangler d1 create universal-api-db-v4
    ```
-   The id comes back in the output; paste it to the agent. (The agent can also run this if the user prefers.)
+   Result: id `7091410f-8518-4d6a-95c3-ce8dff2cd869`, region WEUR.
 2. **USER: pick the worker name strategy**
    - Recommended: a NEW worker `universal-api-server-v4` so the v3 worker keeps serving while v4 is proven
    - Cutover style: same worker name, swap `database_id` (v3 goes down the moment v4 deploys)
@@ -44,7 +47,7 @@ Why v3.9 stays boring: v4.0 forks the whole folder. Every extra change in v3.9 i
 
 1. Copy `universal-api-server-v3` to `universal-api-server-v4` (full copy)
 2. Clean the copy: delete `.git` (fresh init later), delete `.wrangler/` local dev state, keep `node_modules` and `.dev.vars` (gitignored)
-3. `wrangler.toml`: `name = "universal-api-server-v4"`, `database_name = "universal-api-db-v4"`, `database_id = <new id>`; keep `[triggers]` crons and `compatibility_date`
+3. `wrangler.toml`: `name = "universal-api-server-v4"`, `database_name = "universal-api-db-v4"`, `database_id = "7091410f-8518-4d6a-95c3-ce8dff2cd869"`; keep `[triggers]` crons and `compatibility_date`
 4. Version reset: `src/version.ts` to 4.0.0, `package.json` to 4.0.0
 5. CHANGELOG.md: new `[4.0.0]` entry at top: the fork, fresh DB, no data migration, what is intentionally unchanged
 6. Rename titles: test-ui page titles v3.1 to v4, README headers
