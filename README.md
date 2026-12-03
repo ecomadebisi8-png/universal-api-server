@@ -4,7 +4,7 @@
 
 ### The whole server, explained — every endpoint, every feature, how to use it
 
-**v3.8.1 · Hono + TypeScript + Cloudflare Workers + D1 + Workers AI**
+**v3.9.0 · Hono + TypeScript + Cloudflare Workers + D1 + Workers AI**
 
 Live: **[universal-api-server-v3.ecomadebisi8-94e.workers.dev](https://universal-api-server-v3.ecomadebisi8-94e.workers.dev)**
 Test UI: **[Webhooks console](https://ecomadebisi8-png.github.io/universal-api-server-v3.1/test-ui/webhooks.html)**
@@ -105,7 +105,7 @@ Base URL below is shortened to what follows
 | Method | Endpoint | Auth | What it does |
 |---|---|---|---|
 | GET | `/` | — | service heartbeat: version, uptime, env, D1 status |
-| GET | `/openapi.json` | — | the full OpenAPI 3.1 spec (SDKs generate from this) |
+| GET | `/openapi.json` | — | the full OpenAPI 3.1 spec — every operation has an `operationId` (SDKs generate from this) |
 | GET | `/docs` | — | Swagger UI — every endpoint, tryable in a browser |
 
 The root payload also states the local date/time (Africa/Lagos), handy for
@@ -162,9 +162,8 @@ just by the SQL `WHERE` (§14).
 
 | Method | Endpoint | Body / notes |
 |---|---|---|
-| POST | `/chat` | `{message, model?, conversation_id?}` → token stream by default (`stream:true` default for the raw route) |
-| POST | `/ai/chat` (same endpoint) | add `{"stream": false}` for one-shot JSON replies |
-| POST | `/embed` | `{text}` → 768-dim vector (useful for search) |
+| POST | `/chat` | `{messages: [{role: system|user|assistant, content}], model?, max_tokens?, temperature?, stream?, finetune?, conversation_id?}` → token stream by default; `stream:false` returns one JSON body `{status, model, finetune, response, usage, conversation_id}` |
+| POST | `/embed` | `{texts: string[]}` (1–100) → 768-dim vectors (useful for search) |
 | GET | `/models` | model catalog with public monthly quotas |
 | GET | `/quota` | your daily usage vs. the free-tier limit |
 | POST | `/conversations` | `{title}` → a persistent chat thread |
@@ -336,7 +335,22 @@ and whitespace matter).
 
 ### C. From Python / other SDKs
 
-Until v3.9's generated SDKs ship, the recipe is the same — plain `requests`:
+v3.9 shipped both pilots. **Install the SDKs** (they live in your home
+folder, outside the server repo):
+
+```python
+pip install -e ~/uas-python        # JS: npm i uas-kestrel-12e461
+from uas import UAS, verify_webhook_signature
+
+uas = UAS()
+uas.login(email="me@example.com", password="StrongPass123!")   # token adopted
+item = uas.create_item(name="note-1")
+reply = uas.ai_chat(messages=[{"role": "user", "content": "hi"}], stream=False)
+```
+
+Same surface as the JS SDK, zero runtime dependencies, 10/10 live smoke
+in each. The stdlib `requests` recipe still works if you'd rather not
+install anything:
 
 ```python
 import requests
@@ -515,8 +529,12 @@ secrets = AES-GCM with a worker secret. Nothing sensitive ships in plaintext.
 ## 13. Roadmap
 
 - **v3.8** — ✅ OpenAPI 3.1 + Swagger UI — shipped, see §3.5
-- **v3.9** — generated SDKs (JS + Python) from the OpenAPI spec, Zod
-  validation, cursor pagination, rate-limit headers
+- **v3.9** — ✅ SDK pilots shipped: JS (`~/uas-kestrel-12e461`) + Python
+  (`~/uas-python`), spec repaired to match the server (operationIds on all
+  61 operations), SDK smoke tests in the suite, `examples/`
+- **v4.0** — the fork: fresh D1 (`universal-api-db-v4`), new worker, identity
+  completion (password reset, role-system fix, session management…) —
+  full plan in `PLAN-v4.md`
 - **v3.10+** — real OTP email delivery (Brevo), password reset, `uas-default`
   LoRA training (Hugging Face AutoTrain → `wrangler ai finetune`)
 - **v4.0+** — multi-tenant workspaces, OAuth2-as-provider, Durable Object
@@ -565,7 +583,8 @@ src/version.ts      VERSION + uptime helpers
 src/routes/         one file per module (auth, ai, apps, db, events, webhooks…)
 src/lib/            jwt, password, db helpers, ai, ai-quota, events, webhooks, webhook-inbox, b2, key-store…
 src/middleware/     auth (JWT/API-key/RBAC), logging, rate-limit
-tests/              live test suites (test-v3.7.mjs — 58/58) + results files
+tests/              live test suites (test-v3.7.mjs — 60/60, incl. both SDK smokes) + results files
+examples/           node-usage.mjs + python-usage.py — real usage, end to end
 test-ui/            the browser console (this project's face)
 CHANGELOG.md        newest-first release notes — the detail behind this README
 UPGRADE.md          version roadmap + snapshot repo table

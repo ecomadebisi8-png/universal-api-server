@@ -5,6 +5,48 @@ to its own GitHub repository named by version (`universal-api-server-v3`, `…-v
 
 ---
 
+## [3.9.0] — 2026-12-03
+
+"Usable from anywhere" — the spec now tells the truth and both SDKs are live.
+This is the last v3 release; the v4 fork plan is in `PLAN-v4.md`.
+
+### OpenAPI 3.1 spec repair (`src/lib/openapi.ts`)
+- **`/api/v1/ai/chat` request body fixed** to match `src/routes/ai.ts`: it
+  required `messages: [{role, content}]` (s role in system/user/assistant)
+  with `model?, max_tokens?, temperature?, stream?, finetune?,
+  conversation_id?` — the spec claimed a single `message: string`.
+- **`/api/v1/ai/chat` 200 description fixed**: `stream:false` returns
+  `{status, model, finetune, response, usage, conversation_id}` — the spec
+  promised `{reply, conversation_id}`. 400 response added.
+- **`/api/v1/ai/embed` fixed**: server takes `texts: string[]` (1–100
+  non-empty strings, 400 enforced), the spec claimed `text: string`.
+- **operationId added to all 61 operations** (live spec now 61/61; verified
+  against `/openapi.json` after deploy) — generated SDK method names work.
+
+### SDKs (Pilots, run outside the server repo)
+- **JS** — `~/uas-kestrel-12e461` (TypeScript, zero runtime deps, native
+  fetch + Web Crypto). Surface: auth, keys, items, ai (chat/embed/
+  conversations/memory), apps, webhooks + HMAC verify helper.
+  10/10 live smoke: login adoption, `/me`, public models, keys, items CRUD,
+  typed 404, real AI chat, webhook round trip, cleanup.
+- **Python** — `~/uas-python` (**stdlib only**, no httpx — zero deps keeps
+  it install-anywhere; same surface plus `uas.inbox()`). 10/10 live smoke,
+  same steps. Found and fixed a real-world Cloudflare WAF block on the
+  default `Python-urllib/3.x` UA (403 "blocked based on your browser's
+  signature") — the SDK now ships an identifying User-Agent.
+- **Smoke wired into the suite**: `tests/test-v3.7.mjs` now spawns both SDK
+  smokes → **60/60 live** (58 server checks + 2 SDK checks).
+- **Examples** — `examples/node-usage.mjs` + `examples/python-usage.py`:
+  login → me → item → AI chat → cleanup, end to end.
+
+### Notes
+- Deploy `3.9.0` self-verifies the spec after boot (suite checks
+  `openapi.json` directly).
+- No behavior changes to any route; this release is additive-only, as
+  `PLAN-v4.md` requires to keep the v4 fork diff clean.
+
+---
+
 ## [3.8.1] — 2026-12-02
 
 "The server receives its own webhooks" — the built-in test inbox. Point any

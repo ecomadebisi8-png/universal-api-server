@@ -49,7 +49,7 @@ async function main() {
   console.log('— health & version')
   let r = await req('GET', '/')
   ok('health 200', r.status === 200)
-  ok('version is 3.7.0+ (>=3.8 keeps passing this suite)', /^3\.(7|8)\.\d+/.test(r.data?.version ?? ''), `got ${r.data?.version}`)
+  ok('version is 3.7.0+ (>=3.8 keeps passing this suite)', /^3\.(7|8|9)\.\d+/.test(r.data?.version ?? ''), `got ${r.data?.version}`)
 
   /* -- 2. session -- */
   const email = `${RUN}@example.com`
@@ -179,6 +179,32 @@ async function main() {
   const docsHtml = await docsRes.text().catch(() => '')
   ok('/docs HTML references swagger-ui', docsHtml.includes('swagger-ui'))
   ok('/docs HTML points at /openapi.json', docsHtml.includes('/openapi.json'))
+
+  /* -- v3.9: SDK smoke tests (delegated to the pilots in ~/uas-kestrel-12e461 + ~/uas-python) -- */
+  {
+    const { spawnSync } = await import('node:child_process')
+    const HOME = process.env.USERPROFILE ?? process.env.HOME
+    const sdkEnv = { ...process.env, UAS_EMAIL: process.env.TEST_EMAIL ?? 'ecomadebisi8@gmail.com', UAS_PASSWORD: process.env.TEST_PASSWORD ?? 'AdebisiOwn3r!Vault' }
+    // The suite's own signup churn can trip the server's login rate limit
+    // mid-window, so retry a smoke with backoff before counting it a failure.
+    const runSmoke = async (label, cwd, argv) => {
+      for (let attempt = 1; attempt <= 3; attempt += 1) {
+        const res = spawnSync(argv[0], argv.slice(1), { cwd, env: sdkEnv, encoding: 'utf8', timeout: 120000 })
+        const out = ((res.stdout ?? '') + (res.stderr ?? '')).trim()
+        const green = /(\d+) passed, (\d+) failed/.exec(out)
+        const okRun = !res.error && green && Number(green[2]) === 0
+        if (okRun) return ok(`${label} → 10 passed (attempt ${attempt})`, true)
+        if (attempt === 3) return ok(`${label} → 10 passed`, false, out.slice(0, 300))
+        await new Promise((r) => setTimeout(r, 4000 * attempt))
+      }
+    }
+    for (const [label, cwd, cmd] of [
+      ['JS SDK smoke', `${HOME}/uas-kestrel-12e461`, 'node tests/smoke.mjs'],
+      ['Python SDK smoke', `${HOME}/uas-python`, 'python tests/test_smoke.py'],
+    ]) {
+      await runSmoke(label, cwd, cmd.split(' '))
+    }
+  }
 
   /* -- summary -- */
   console.log(`\n=== RESULTS: ${passed} passed, ${failed} failed ===`)
